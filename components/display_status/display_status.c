@@ -6,15 +6,33 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
+#include "app_config.h"
 #include "iic.h"
 #include "lcd.h"
+
+#define DISPLAY_STATUS_SYSINFO_LEN 32
+#define DISPLAY_STATUS_LINE_LEN 128
+#define DISPLAY_STATUS_TOPBAR_HEIGHT 20
+#define DISPLAY_STATUS_LCD_WIDTH 240
+
+typedef struct
+{
+    char line1[DISPLAY_STATUS_LINE_LEN];
+    char line2[DISPLAY_STATUS_LINE_LEN];
+    char sysinfo[DISPLAY_STATUS_SYSINFO_LEN];
+} display_status_state_t;
 
 static const char *TAG = "display_status";
 static SemaphoreHandle_t s_display_mutex = NULL;
 static bool s_lcd_ready = false;
 static bool s_lcd_init_attempted = false;
+static bool s_sysinfo_task_started = false;
 static i2c_obj_t s_i2c_master;
+static display_status_state_t s_display_state = {0};
 
 static const char *display_status_translate_exact(const char *text)
 {
@@ -142,23 +160,117 @@ static void display_status_ascii_fallback(const char *text, char *out, size_t ou
     out[out_index] = '\0';
 }
 
-static void display_status_draw_lcd(const char *line1, const char *line2)
+static void display_status_draw_topbar_locked(void)
+{
+    char sysinfo_ascii[DISPLAY_STATUS_SYSINFO_LEN] = {0};
+
+    if (!s_lcd_ready || !APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        return;
+    }
+
+    display_status_ascii_fallback(s_display_state.sysinfo, sysinfo_ascii, sizeof(sysinfo_ascii));
+    lcd_fill(0, 0, lcd_self.width - 1, DISPLAY_STATUS_TOPBAR_HEIGHT - 1, LGRAY);
+    lcd_draw_hline(0, DISPLAY_STATUS_TOPBAR_HEIGHT, lcd_self.width, GRAY);
+    lcd_show_string(4, 4, DISPLAY_STATUS_LCD_WIDTH - 8, 12, 12, sysinfo_ascii, BLACK);
+}
+
+static void display_status_draw_body_locked(void)
 {
     char lcd_line1[32] = {0};
     char lcd_line2[32] = {0};
+    uint16_t body_start_y = APP_CONFIG_LCD_SHOW_SYSINFO ? (DISPLAY_STATUS_TOPBAR_HEIGHT + 1) : 0;
+    uint16_t line1_y = APP_CONFIG_LCD_SHOW_SYSINFO ? 38 : 30;
+    uint16_t line2_y = APP_CONFIG_LCD_SHOW_SYSINFO ? 82 : 70;
 
     if (!s_lcd_ready)
     {
         return;
     }
 
-    display_status_ascii_fallback(line1, lcd_line1, sizeof(lcd_line1));
-    display_status_ascii_fallback(line2, lcd_line2, sizeof(lcd_line2));
+    display_status_ascii_fallback(s_display_state.line1, lcd_line1, sizeof(lcd_line1));
+    display_status_ascii_fallback(s_display_state.line2, lcd_line2, sizeof(lcd_line2));
 
-    lcd_clear(WHITE);
-    lcd_show_string(10, 30, 220, 24, 24, lcd_line1, RED);
-    lcd_show_string(10, 70, 220, 16, 16, lcd_line2, BLUE);
+    lcd_fill(0, body_start_y, lcd_self.width - 1, lcd_self.height - 1, WHITE);
+    lcd_show_string(10, line1_y, 220, 24, 24, lcd_line1, RED);
+    lcd_show_string(10, line2_y, 220, 16, 16, lcd_line2, BLUE);
     lcd_show_string(10, 220, 220, 12, 12, "ClockIn", BLACK);
+}
+
+static void display_status_draw_lcd_locked(bool full_redraw)
+{
+    if (!s_lcd_ready)
+    {
+        return;
+    }
+
+    if (full_redraw)
+    {
+        lcd_clear(WHITE);
+        display_status_draw_topbar_locked();
+        display_status_draw_body_locked();
+    }
+    else
+    {
+        display_status_draw_topbar_locked();
+    }
+}
+
+static void display_status_update_sysinfo_locked(void)
+{
+    unsigned int cpu_usage = 0;
+    unsigned int idle_percent = 0;
+    size_t total_heap = 0;
+    size_t free_heap = 0;
+    size_t used_heap = 0;
+    unsigned int used_mb_x10 = 0;
+    unsigned int total_mb_x10 = 0;
+
+    if (!APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        s_display_state.sysinfo[0] = '\0';
+        return;
+    }
+
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    idle_percent = (unsigned int)ulTaskGetIdleRunTimePercent();
+    cpu_usage = (idle_percent <= 100U) ? (100U - idle_percent) : 0U;
+#endif
+
+    total_heap = heap_caps_get_total_size(MALLOC_CAP_8BIT);
+    free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    if (total_heap > 0 && free_heap <= total_heap)
+    {
+        used_heap = total_heap - free_heap;
+        used_mb_x10 = (unsigned int)((used_heap * 10U) / (1024U * 1024U));
+        total_mb_x10 = (unsigned int)((total_heap * 10U) / (1024U * 1024U));
+    }
+
+    snprintf(s_display_state.sysinfo,
+             sizeof(s_display_state.sysinfo),
+             "CPU:%2u%% M:%u.%u/%u.%uMB",
+             cpu_usage,
+             (used_mb_x10 / 10U),
+             (used_mb_x10 % 10U),
+             (total_mb_x10 / 10U),
+             (total_mb_x10 % 10U));
+}
+
+static void display_status_monitor_task(void *arg)
+{
+    (void)arg;
+
+    while (1)
+    {
+        if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+        {
+            display_status_update_sysinfo_locked();
+            display_status_draw_lcd_locked(false);
+            xSemaphoreGive(s_display_mutex);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(APP_CONFIG_LCD_SYSINFO_REFRESH_MS));
+    }
 }
 
 esp_err_t display_status_init(void)
@@ -185,6 +297,23 @@ esp_err_t display_status_init(void)
         ESP_LOGI(TAG, "LCD 显示初始化完成");
     }
 
+    if (APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        display_status_update_sysinfo_locked();
+
+        if (!s_sysinfo_task_started)
+        {
+            if (xTaskCreate(display_status_monitor_task, "disp_mon", 4096, NULL, 3, NULL) == pdPASS)
+            {
+                s_sysinfo_task_started = true;
+            }
+            else
+            {
+                ESP_LOGW(TAG, "系统信息刷新任务创建失败");
+            }
+        }
+    }
+
     return ESP_OK;
 }
 
@@ -204,9 +333,17 @@ void display_status_show(const char *line1, const char *line2)
 
     if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
     {
+        strlcpy(s_display_state.line1, safe_line1, sizeof(s_display_state.line1));
+        strlcpy(s_display_state.line2, safe_line2, sizeof(s_display_state.line2));
+
         ESP_LOGI(TAG, "%s | %s", safe_line1, safe_line2);
         printf("\r\n====================\r\n%s\r\n%s\r\n====================\r\n", safe_line1, safe_line2);
-        display_status_draw_lcd(safe_line1, safe_line2);
+
+        if (APP_CONFIG_LCD_SHOW_SYSINFO)
+        {
+            display_status_update_sysinfo_locked();
+        }
+        display_status_draw_lcd_locked(true);
         xSemaphoreGive(s_display_mutex);
     }
 }
@@ -228,4 +365,3 @@ void display_status_showf(const char *line1, const char *format, ...)
 
     display_status_show(line1, line2);
 }
-

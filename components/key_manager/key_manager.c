@@ -6,11 +6,12 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "app_config.h"
 #include "xl9555.h"
 
 #define KEY_MANAGER_SCAN_INTERVAL_MS 20
 #define KEY_MANAGER_DEBOUNCE_MS 40
-#define KEY_MANAGER_LONG_PRESS_MS 1500
+#define KEY_MANAGER_LONG_PRESS_MS APP_CONFIG_KEY_LONG_PRESS_MS
 
 typedef struct
 {
@@ -126,3 +127,4 @@ void key_manager_set_event_callback(key_manager_event_cb_t callback, void *user_
     s_key_manager.callback = callback;
     s_key_manager.user_ctx = user_ctx;
 }
+
