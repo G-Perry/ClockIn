@@ -1,4 +1,4 @@
-idf_component_register(
+﻿idf_component_register(
     SRC_DIRS
         "."
         "APP"
@@ -7,4 +7,6 @@ idf_component_register(
         "APP"
     REQUIRES
         BSP
-        nvs_flash)
+        display_status
+        nvs_flash
+        wifi_manager)

@@ -1,10 +1,19 @@
-set(src_dirs
-            BOARD)
+﻿set(src_dirs
+            BOARD
+            IIC
+            SPI
+            XL9555
+            LCD)
 
 set(include_dirs
-            BOARD)
+            BOARD
+            IIC
+            SPI
+            XL9555
+            LCD)
 
 set(requires
+            driver
             esp_hw_support
             esp_psram
             spi_flash)

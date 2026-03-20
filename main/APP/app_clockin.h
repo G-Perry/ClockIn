@@ -1,4 +1,4 @@
-#ifndef CLOCKIN_APP_CLOCKIN_H
+﻿#ifndef CLOCKIN_APP_CLOCKIN_H
 #define CLOCKIN_APP_CLOCKIN_H
 
 void clockin_app_start(void);
