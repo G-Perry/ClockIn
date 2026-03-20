@@ -8,5 +8,6 @@
     REQUIRES
         BSP
         display_status
+        key_manager
         nvs_flash
         wifi_manager)

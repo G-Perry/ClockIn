@@ -45,6 +45,7 @@ static const char *display_status_translate_exact(const char *text)
     if (strcmp(text, "请稍候...") == 0) return "Restarting";
     if (strcmp(text, "清除 WiFi 配置失败") == 0) return "Clear Fail";
     if (strcmp(text, "正在获取IP") == 0) return "Getting IP";
+    if (strcmp(text, "按键事件") == 0) return "Key Event";
 
     return NULL;
 }
@@ -82,6 +83,36 @@ static void display_status_ascii_fallback(const char *text, char *out, size_t ou
     {
         snprintf(out, out_len, "Retry %s", text + strlen("重试 "));
         return;
+    }
+
+    if (strncmp(text, "KEY", strlen("KEY")) == 0)
+    {
+        const char *space = strchr(text, ' ');
+        if (space != NULL)
+        {
+            char key_name[8] = {0};
+            size_t key_len = (size_t)(space - text);
+
+            if (key_len >= sizeof(key_name))
+            {
+                key_len = sizeof(key_name) - 1;
+            }
+
+            memcpy(key_name, text, key_len);
+            key_name[key_len] = '\0';
+
+            if (strstr(space + 1, "点按") != NULL)
+            {
+                snprintf(out, out_len, "%s Click", key_name);
+                return;
+            }
+
+            if (strstr(space + 1, "长按") != NULL)
+            {
+                snprintf(out, out_len, "%s Hold", key_name);
+                return;
+            }
+        }
     }
 
     while (text[in_index] != '\0' && out_index + 1 < out_len)
@@ -197,3 +228,4 @@ void display_status_showf(const char *line1, const char *format, ...)
 
     display_status_show(line1, line2);
 }
+
