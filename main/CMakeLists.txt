@@ -1,4 +1,4 @@
-﻿idf_component_register(
+idf_component_register(
     SRC_DIRS
         "."
         "APP"
@@ -6,12 +6,11 @@
         "."
         "APP"
     REQUIRES
-        attendance_client
-        attendance_image_client
         BSP
-        camera_capture
+        clockin_flow
         display_status
         key_manager
         nvs_flash
         time_sync
+        ui_menu
         wifi_manager)

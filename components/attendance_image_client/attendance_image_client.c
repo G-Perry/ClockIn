@@ -1,4 +1,4 @@
-﻿#include "attendance_image_client.h"
+#include "attendance_image_client.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -7,6 +7,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "cJSON.h"
 #include "app_config.h"
@@ -26,6 +27,7 @@ typedef struct
 {
     bool initialized;
     QueueHandle_t request_queue;
+    SemaphoreHandle_t info_mutex;
 } attendance_image_client_context_t;
 
 typedef struct
@@ -37,6 +39,14 @@ typedef struct
 
 static const char *TAG = "attendance_img";
 static attendance_image_client_context_t s_attendance_image_client = {0};
+static attendance_image_client_info_t s_last_info = {
+    .result = ATTENDANCE_IMAGE_RESULT_FAILED,
+    .http_status = 0,
+    .image_size = 0,
+    .user = "",
+    .type = "",
+    .error = "No record",
+};
 
 static bool attendance_image_client_contains_keyword(const char *text, const char *keyword)
 {
@@ -62,6 +72,62 @@ static bool attendance_image_client_contains_keyword(const char *text, const cha
     return strstr(text_lower, keyword_lower) != NULL;
 }
 
+static void attendance_image_client_store_last_info(const attendance_image_client_info_t *info)
+{
+    if (info == NULL || s_attendance_image_client.info_mutex == NULL)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_attendance_image_client.info_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_last_info = *info;
+        xSemaphoreGive(s_attendance_image_client.info_mutex);
+    }
+}
+
+static void attendance_image_client_set_error(attendance_image_client_info_t *info, attendance_image_result_t result, const char *error_text)
+{
+    if (info == NULL)
+    {
+        return;
+    }
+
+    info->result = result;
+    if (error_text == NULL)
+    {
+        info->error[0] = '\0';
+        return;
+    }
+
+    strlcpy(info->error, error_text, sizeof(info->error));
+}
+
+const char *attendance_image_client_result_text(attendance_image_result_t result)
+{
+    switch (result)
+    {
+        case ATTENDANCE_IMAGE_RESULT_SUCCESS:
+            return "Success";
+        case ATTENDANCE_IMAGE_RESULT_FAILED:
+            return "Failed";
+        case ATTENDANCE_IMAGE_RESULT_DUPLICATE:
+            return "Duplicate";
+        case ATTENDANCE_IMAGE_RESULT_NOT_FOUND:
+            return "Not Found";
+        case ATTENDANCE_IMAGE_RESULT_NO_FACE:
+            return "No Face";
+        case ATTENDANCE_IMAGE_RESULT_NET_ERROR:
+            return "Net Error";
+        case ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL:
+            return "Upload Fail";
+        case ATTENDANCE_IMAGE_RESULT_PARSE_ERROR:
+            return "Parse Error";
+        default:
+            return "Failed";
+    }
+}
+
 static esp_err_t attendance_image_client_write_all(esp_http_client_handle_t client, const char *data, int len)
 {
     int written_total = 0;
@@ -79,49 +145,61 @@ static esp_err_t attendance_image_client_write_all(esp_http_client_handle_t clie
     return ESP_OK;
 }
 
-static const char *attendance_image_client_map_result(const char *result_text)
+static attendance_image_result_t attendance_image_client_map_result_text(const char *result_text)
 {
     if (result_text == NULL)
     {
-        return "Failed";
+        return ATTENDANCE_IMAGE_RESULT_FAILED;
     }
 
     if (strcmp(result_text, "SUCCESS") == 0 || attendance_image_client_contains_keyword(result_text, "success"))
     {
-        return "Success";
+        return ATTENDANCE_IMAGE_RESULT_SUCCESS;
     }
 
     if (strcmp(result_text, "FAIL") == 0 || attendance_image_client_contains_keyword(result_text, "fail"))
     {
-        return "Failed";
+        return ATTENDANCE_IMAGE_RESULT_FAILED;
     }
 
     if (strcmp(result_text, "DUPLICATE") == 0 || attendance_image_client_contains_keyword(result_text, "duplicate"))
     {
-        return "Duplicate";
+        return ATTENDANCE_IMAGE_RESULT_DUPLICATE;
     }
 
     if (strcmp(result_text, "NOT_FOUND") == 0 || attendance_image_client_contains_keyword(result_text, "not found"))
     {
-        return "Not Found";
+        return ATTENDANCE_IMAGE_RESULT_NOT_FOUND;
     }
 
-    return "Failed";
+    if (strcmp(result_text, "NO_FACE") == 0 || attendance_image_client_contains_keyword(result_text, "no face"))
+    {
+        return ATTENDANCE_IMAGE_RESULT_NO_FACE;
+    }
+
+    return ATTENDANCE_IMAGE_RESULT_FAILED;
 }
 
-static esp_err_t attendance_image_client_parse_response(const char *response_json)
+static esp_err_t attendance_image_client_parse_response(const char *response_json, attendance_image_client_info_t *info)
 {
     cJSON *root = NULL;
     cJSON *data = NULL;
     cJSON *result_item = NULL;
     cJSON *code_item = NULL;
     cJSON *msg_item = NULL;
+    cJSON *user_item = NULL;
+    cJSON *type_item = NULL;
     const char *result_text = NULL;
-    const char *display_text = NULL;
+
+    if (info == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    attendance_image_client_set_error(info, ATTENDANCE_IMAGE_RESULT_PARSE_ERROR, "Parse Error");
 
     if (response_json == NULL || response_json[0] == '\0')
     {
-        display_status_show("Parse Error", "");
         return ESP_FAIL;
     }
 
@@ -129,7 +207,6 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
     if (root == NULL)
     {
         ESP_LOGE(TAG, "响应 JSON 解析失败");
-        display_status_show("Parse Error", "");
         return ESP_FAIL;
     }
 
@@ -139,34 +216,55 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
     if (cJSON_IsObject(data))
     {
         result_item = cJSON_GetObjectItem(data, "result");
+        user_item = cJSON_GetObjectItem(data, "user");
+        type_item = cJSON_GetObjectItem(data, "type");
     }
 
     if (!cJSON_IsString(result_item) || result_item->valuestring == NULL)
     {
         ESP_LOGE(TAG, "响应缺少 data.result 字段");
-        display_status_show("Parse Error", "");
         cJSON_Delete(root);
         return ESP_FAIL;
     }
 
     result_text = result_item->valuestring;
-    display_text = attendance_image_client_map_result(result_text);
+    info->result = attendance_image_client_map_result_text(result_text);
+    info->error[0] = '\0';
+
+    if (cJSON_IsString(user_item) && user_item->valuestring != NULL)
+    {
+        strlcpy(info->user, user_item->valuestring, sizeof(info->user));
+    }
+
+    if (cJSON_IsString(type_item) && type_item->valuestring != NULL)
+    {
+        strlcpy(info->type, type_item->valuestring, sizeof(info->type));
+    }
 
     ESP_LOGI(TAG,
-             "上传结果: code=%s msg=%s result=%s",
+             "上传结果: code=%s msg=%s result=%s user=%s type=%s",
              cJSON_IsString(code_item) ? code_item->valuestring : (cJSON_IsNumber(code_item) ? "<number>" : ""),
              cJSON_IsString(msg_item) && msg_item->valuestring != NULL ? msg_item->valuestring : "",
-             result_text);
-    display_status_show(display_text, "");
+             result_text,
+             info->user,
+             info->type);
     cJSON_Delete(root);
     return ESP_OK;
 }
 
-static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *frame)
+esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, attendance_image_result_t *result)
 {
     esp_http_client_config_t config = {0};
     esp_http_client_handle_t client = NULL;
     attendance_image_client_response_t response = {0};
+    attendance_image_client_info_t info = {
+        .result = ATTENDANCE_IMAGE_RESULT_FAILED,
+        .http_status = 0,
+        .image_size = 0,
+        .user = "",
+        .type = "",
+        .error = "",
+    };
     char boundary[ATTENDANCE_IMAGE_CLIENT_BOUNDARY_LEN] = {0};
     char timestamp_text[32] = {0};
     char content_type[96] = {0};
@@ -179,20 +277,33 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
     int prefix_len_3;
     int suffix_len;
     int total_len;
-    int status_code;
     int read_len;
     int64_t timestamp_ms = time_sync_get_timestamp_ms();
     esp_err_t ret = ESP_OK;
 
-    if (frame == NULL || frame->buf == NULL || frame->len == 0)
+    if (result == NULL)
     {
         return ESP_ERR_INVALID_ARG;
     }
 
+    *result = ATTENDANCE_IMAGE_RESULT_FAILED;
+
+    if (frame == NULL || frame->buf == NULL || frame->len == 0)
+    {
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Invalid frame");
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    info.image_size = frame->len;
+
     if (frame->format != PIXFORMAT_JPEG)
     {
         ESP_LOGE(TAG, "当前图像不是 JPEG，format=%d", frame->format);
-        display_status_show("Upload Fail", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Not JPEG");
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ESP_FAIL;
     }
 
@@ -224,7 +335,9 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
 
     if (prefix_len_1 <= 0 || prefix_len_2 <= 0 || prefix_len_3 <= 0 || suffix_len <= 0)
     {
-        display_status_show("Upload Fail", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Boundary build fail");
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ESP_FAIL;
     }
 
@@ -242,7 +355,9 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
     if (client == NULL)
     {
         ESP_LOGE(TAG, "HTTP 客户端初始化失败");
-        display_status_show("Net Error", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, "Client init fail");
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ESP_FAIL;
     }
 
@@ -253,8 +368,10 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "打开 HTTP 连接失败: %s", esp_err_to_name(ret));
-        display_status_show("Net Error", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, esp_err_to_name(ret));
         esp_http_client_cleanup(client);
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ret;
     }
 
@@ -278,9 +395,11 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
     if (ret != ESP_OK)
     {
         ESP_LOGE(TAG, "写入 multipart 请求体失败");
-        display_status_show("Upload Fail", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Write request fail");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ret;
     }
 
@@ -289,14 +408,16 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
         ESP_LOGW(TAG, "读取响应头失败，继续尝试获取响应体");
     }
 
-    status_code = esp_http_client_get_status_code(client);
+    info.http_status = esp_http_client_get_status_code(client);
     read_len = esp_http_client_read_response(client, response.payload, sizeof(response.payload) - 1);
     if (read_len < 0)
     {
         ESP_LOGE(TAG, "读取响应体失败");
-        display_status_show("Net Error", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, "Read response fail");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ESP_FAIL;
     }
 
@@ -304,19 +425,29 @@ static esp_err_t attendance_image_client_upload_frame(const camera_frame_t *fram
     response.payload[response.length] = '\0';
     response.overflow = (read_len >= (int)(sizeof(response.payload) - 1));
 
-    ESP_LOGI(TAG, "HTTP 状态码: %d", status_code);
+    ESP_LOGI(TAG, "HTTP 状态码: %d", info.http_status);
     ESP_LOGI(TAG, "返回 JSON: %s", response.payload[0] != '\0' ? response.payload : "<empty>");
 
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
 
-    if (status_code < 200 || status_code >= 300)
+    if (info.http_status < 200 || info.http_status >= 300)
     {
-        display_status_show("Upload Fail", "");
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "HTTP status fail");
+        attendance_image_client_store_last_info(&info);
+        *result = info.result;
         return ESP_FAIL;
     }
 
-    return attendance_image_client_parse_response(response.payload);
+    ret = attendance_image_client_parse_response(response.payload, &info);
+    if (ret != ESP_OK)
+    {
+        attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_PARSE_ERROR, "Parse Error");
+    }
+
+    attendance_image_client_store_last_info(&info);
+    *result = info.result;
+    return ret;
 }
 
 static void attendance_image_client_task(void *arg)
@@ -328,6 +459,7 @@ static void attendance_image_client_task(void *arg)
     while (1)
     {
         camera_frame_t frame = {0};
+        attendance_image_result_t result = ATTENDANCE_IMAGE_RESULT_FAILED;
         esp_err_t ret;
 
         if (xQueueReceive(s_attendance_image_client.request_queue, &request_token, portMAX_DELAY) != pdTRUE)
@@ -339,19 +471,31 @@ static void attendance_image_client_task(void *arg)
         ret = camera_capture_take(&frame);
         if (ret != ESP_OK)
         {
+            attendance_image_client_info_t info = {
+                .result = ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL,
+                .http_status = 0,
+                .image_size = 0,
+                .user = "",
+                .type = "",
+                .error = "Capture fail",
+            };
+
             ESP_LOGE(TAG, "抓拍失败: %s", esp_err_to_name(ret));
+            attendance_image_client_store_last_info(&info);
             display_status_show("Upload Fail", "");
             continue;
         }
 
         display_status_show("Uploading...", "Please wait");
-        ret = attendance_image_client_upload_frame(&frame);
+        ret = attendance_image_client_submit_frame(&frame, &result);
         camera_capture_release(&frame);
 
         if (ret != ESP_OK)
         {
             ESP_LOGW(TAG, "抓拍上传流程失败: %s", esp_err_to_name(ret));
         }
+
+        display_status_show(attendance_image_client_result_text(result), "");
     }
 }
 
@@ -368,6 +512,14 @@ esp_err_t attendance_image_client_init(void)
         return ESP_ERR_NO_MEM;
     }
 
+    s_attendance_image_client.info_mutex = xSemaphoreCreateMutex();
+    if (s_attendance_image_client.info_mutex == NULL)
+    {
+        vQueueDelete(s_attendance_image_client.request_queue);
+        s_attendance_image_client.request_queue = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
     if (xTaskCreate(attendance_image_client_task,
                     "att_img",
                     ATTENDANCE_IMAGE_CLIENT_TASK_STACK_SIZE,
@@ -375,7 +527,9 @@ esp_err_t attendance_image_client_init(void)
                     ATTENDANCE_IMAGE_CLIENT_TASK_PRIORITY,
                     NULL) != pdPASS)
     {
+        vSemaphoreDelete(s_attendance_image_client.info_mutex);
         vQueueDelete(s_attendance_image_client.request_queue);
+        s_attendance_image_client.info_mutex = NULL;
         s_attendance_image_client.request_queue = NULL;
         return ESP_ERR_NO_MEM;
     }
@@ -405,4 +559,27 @@ esp_err_t attendance_image_client_request(void)
     }
 
     return ESP_OK;
+}
+
+esp_err_t attendance_image_client_get_last_info(attendance_image_client_info_t *info)
+{
+    if (info == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (s_attendance_image_client.info_mutex == NULL)
+    {
+        *info = s_last_info;
+        return ESP_OK;
+    }
+
+    if (xSemaphoreTake(s_attendance_image_client.info_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        *info = s_last_info;
+        xSemaphoreGive(s_attendance_image_client.info_mutex);
+        return ESP_OK;
+    }
+
+    return ESP_FAIL;
 }

@@ -1,0 +1,7 @@
+idf_component_register(
+    SRCS "clockin_flow.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        attendance_image_client
+        camera_capture
+        ui_pages)

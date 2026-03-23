@@ -1,0 +1,269 @@
+#include "clockin_flow.h"
+
+#include <stdbool.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "attendance_image_client.h"
+#include "camera_capture.h"
+#include "esp_log.h"
+#include "ui_pages.h"
+
+#define CLOCKIN_FLOW_RESULT_HOLD_MS   3000
+#define CLOCKIN_FLOW_COOLDOWN_MS      2000
+#define CLOCKIN_FLOW_TASK_STACK_SIZE  6144
+#define CLOCKIN_FLOW_TASK_PRIORITY    5
+
+typedef enum
+{
+    CLOCKIN_FLOW_STATE_IDLE = 0,
+    CLOCKIN_FLOW_STATE_CAPTURING,
+    CLOCKIN_FLOW_STATE_UPLOADING,
+    CLOCKIN_FLOW_STATE_RESULT_SUCCESS,
+    CLOCKIN_FLOW_STATE_RESULT_FAILED,
+    CLOCKIN_FLOW_STATE_RESULT_DUPLICATE,
+    CLOCKIN_FLOW_STATE_RESULT_NOT_FOUND,
+    CLOCKIN_FLOW_STATE_RESULT_NO_FACE,
+    CLOCKIN_FLOW_STATE_RESULT_NET_ERROR,
+    CLOCKIN_FLOW_STATE_COOLDOWN,
+} clockin_flow_state_t;
+
+typedef enum
+{
+    CLOCKIN_FLOW_CMD_TRIGGER = 0,
+} clockin_flow_command_t;
+
+typedef struct
+{
+    bool initialized;
+    clockin_flow_state_t state;
+    QueueHandle_t command_queue;
+    SemaphoreHandle_t state_mutex;
+} clockin_flow_context_t;
+
+static const char *TAG = "clockin_flow";
+static clockin_flow_context_t s_clockin_flow = {0};
+
+static void clockin_flow_show_state(clockin_flow_state_t state, const attendance_image_client_info_t *info)
+{
+    switch (state)
+    {
+        case CLOCKIN_FLOW_STATE_IDLE:
+            ui_pages_show_view(UI_PAGES_VIEW_STANDBY, 0);
+            break;
+
+        case CLOCKIN_FLOW_STATE_CAPTURING:
+            ui_pages_show_capturing();
+            break;
+
+        case CLOCKIN_FLOW_STATE_UPLOADING:
+            ui_pages_show_uploading();
+            break;
+
+        case CLOCKIN_FLOW_STATE_RESULT_SUCCESS:
+        case CLOCKIN_FLOW_STATE_RESULT_FAILED:
+        case CLOCKIN_FLOW_STATE_RESULT_DUPLICATE:
+        case CLOCKIN_FLOW_STATE_RESULT_NOT_FOUND:
+        case CLOCKIN_FLOW_STATE_RESULT_NO_FACE:
+        case CLOCKIN_FLOW_STATE_RESULT_NET_ERROR:
+            ui_pages_show_result(info);
+            break;
+
+        case CLOCKIN_FLOW_STATE_COOLDOWN:
+            ui_pages_show_cooldown();
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void clockin_flow_set_state(clockin_flow_state_t state, const attendance_image_client_info_t *info)
+{
+    if (xSemaphoreTake(s_clockin_flow.state_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_clockin_flow.state = state;
+        xSemaphoreGive(s_clockin_flow.state_mutex);
+    }
+
+    clockin_flow_show_state(state, info);
+}
+
+static clockin_flow_state_t clockin_flow_map_result(attendance_image_result_t result)
+{
+    switch (result)
+    {
+        case ATTENDANCE_IMAGE_RESULT_SUCCESS:
+            return CLOCKIN_FLOW_STATE_RESULT_SUCCESS;
+        case ATTENDANCE_IMAGE_RESULT_DUPLICATE:
+            return CLOCKIN_FLOW_STATE_RESULT_DUPLICATE;
+        case ATTENDANCE_IMAGE_RESULT_NOT_FOUND:
+            return CLOCKIN_FLOW_STATE_RESULT_NOT_FOUND;
+        case ATTENDANCE_IMAGE_RESULT_NO_FACE:
+            return CLOCKIN_FLOW_STATE_RESULT_NO_FACE;
+        case ATTENDANCE_IMAGE_RESULT_NET_ERROR:
+            return CLOCKIN_FLOW_STATE_RESULT_NET_ERROR;
+        case ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL:
+        case ATTENDANCE_IMAGE_RESULT_PARSE_ERROR:
+        case ATTENDANCE_IMAGE_RESULT_FAILED:
+        default:
+            return CLOCKIN_FLOW_STATE_RESULT_FAILED;
+    }
+}
+
+static void clockin_flow_task(void *arg)
+{
+    clockin_flow_command_t command;
+
+    (void)arg;
+
+    while (1)
+    {
+        camera_frame_t frame = {0};
+        attendance_image_result_t upload_result = ATTENDANCE_IMAGE_RESULT_FAILED;
+        attendance_image_client_info_t info = {
+            .result = ATTENDANCE_IMAGE_RESULT_FAILED,
+            .http_status = 0,
+            .image_size = 0,
+            .user = "",
+            .type = "",
+            .error = "",
+        };
+        clockin_flow_state_t result_state;
+        esp_err_t ret;
+
+        if (xQueueReceive(s_clockin_flow.command_queue, &command, portMAX_DELAY) != pdTRUE)
+        {
+            continue;
+        }
+
+        if (command != CLOCKIN_FLOW_CMD_TRIGGER)
+        {
+            continue;
+        }
+
+        clockin_flow_set_state(CLOCKIN_FLOW_STATE_CAPTURING, NULL);
+        ret = camera_capture_take(&frame);
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "抓拍失败: %s", esp_err_to_name(ret));
+            info.result = ATTENDANCE_IMAGE_RESULT_FAILED;
+            strlcpy(info.error, esp_err_to_name(ret), sizeof(info.error));
+            result_state = CLOCKIN_FLOW_STATE_RESULT_FAILED;
+        }
+        else
+        {
+            clockin_flow_set_state(CLOCKIN_FLOW_STATE_UPLOADING, NULL);
+            ret = attendance_image_client_submit_frame(&frame, &upload_result);
+            camera_capture_release(&frame);
+            (void)attendance_image_client_get_last_info(&info);
+
+            if (ret != ESP_OK)
+            {
+                ESP_LOGW(TAG,
+                         "上传阶段返回错误: %s, result=%s",
+                         esp_err_to_name(ret),
+                         attendance_image_client_result_text(upload_result));
+            }
+
+            result_state = clockin_flow_map_result(upload_result);
+        }
+
+        clockin_flow_set_state(result_state, &info);
+        vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_RESULT_HOLD_MS));
+
+        clockin_flow_set_state(CLOCKIN_FLOW_STATE_COOLDOWN, NULL);
+        vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_COOLDOWN_MS));
+
+        clockin_flow_set_state(CLOCKIN_FLOW_STATE_IDLE, NULL);
+    }
+}
+
+esp_err_t clockin_flow_init(void)
+{
+    if (s_clockin_flow.initialized)
+    {
+        return ESP_OK;
+    }
+
+    s_clockin_flow.state_mutex = xSemaphoreCreateMutex();
+    if (s_clockin_flow.state_mutex == NULL)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_clockin_flow.command_queue = xQueueCreate(1, sizeof(clockin_flow_command_t));
+    if (s_clockin_flow.command_queue == NULL)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+
+    if (xTaskCreate(clockin_flow_task,
+                    "clockin_flow",
+                    CLOCKIN_FLOW_TASK_STACK_SIZE,
+                    NULL,
+                    CLOCKIN_FLOW_TASK_PRIORITY,
+                    NULL) != pdPASS)
+    {
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_ERROR_CHECK(camera_capture_init());
+    ESP_ERROR_CHECK(attendance_image_client_init());
+
+    s_clockin_flow.state = CLOCKIN_FLOW_STATE_IDLE;
+    s_clockin_flow.initialized = true;
+    clockin_flow_show_state(CLOCKIN_FLOW_STATE_IDLE, NULL);
+    ESP_LOGI(TAG, "打卡业务状态机已初始化");
+    return ESP_OK;
+}
+
+void clockin_flow_trigger(void)
+{
+    clockin_flow_command_t command = CLOCKIN_FLOW_CMD_TRIGGER;
+
+    if (!s_clockin_flow.initialized)
+    {
+        ESP_LOGW(TAG, "flow not initialized");
+        return;
+    }
+
+    if (xSemaphoreTake(s_clockin_flow.state_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        if (s_clockin_flow.state != CLOCKIN_FLOW_STATE_IDLE)
+        {
+            ESP_LOGI(TAG, "busy, trigger ignored");
+            xSemaphoreGive(s_clockin_flow.state_mutex);
+            return;
+        }
+
+        s_clockin_flow.state = CLOCKIN_FLOW_STATE_CAPTURING;
+        xSemaphoreGive(s_clockin_flow.state_mutex);
+    }
+
+    if (xQueueSend(s_clockin_flow.command_queue, &command, 0) != pdTRUE)
+    {
+        ESP_LOGW(TAG, "flow queue busy, trigger ignored");
+        clockin_flow_set_state(CLOCKIN_FLOW_STATE_IDLE, NULL);
+    }
+}
+
+bool clockin_flow_is_busy(void)
+{
+    bool busy = true;
+
+    if (!s_clockin_flow.initialized)
+    {
+        return false;
+    }
+
+    if (xSemaphoreTake(s_clockin_flow.state_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        busy = (s_clockin_flow.state != CLOCKIN_FLOW_STATE_IDLE);
+        xSemaphoreGive(s_clockin_flow.state_mutex);
+    }
+
+    return busy;
+}

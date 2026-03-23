@@ -1,10 +1,11 @@
-﻿#include "wifi_manager.h"
+#include "wifi_manager.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "display_status.h"
@@ -54,16 +55,35 @@ typedef struct
     uint8_t retry_count;
     wifi_manager_mode_t mode;
     QueueHandle_t command_queue;
+    SemaphoreHandle_t status_mutex;
     esp_netif_t *sta_netif;
     esp_netif_t *ap_netif;
     esp_event_handler_instance_t wifi_event_handler;
     esp_event_handler_instance_t ip_event_handler;
     char current_ssid[WIFI_MANAGER_SSID_MAX_LEN + 1];
+    char current_ip[WIFI_MANAGER_IP_MAX_LEN + 1];
     char ap_ssid[33];
+    bool sta_connected;
 } wifi_manager_context_t;
 
 static const char *TAG = "wifi_manager";
 static wifi_manager_context_t s_manager = {0};
+
+static void wifi_manager_lock(void)
+{
+    if (s_manager.status_mutex != NULL)
+    {
+        xSemaphoreTake(s_manager.status_mutex, portMAX_DELAY);
+    }
+}
+
+static void wifi_manager_unlock(void)
+{
+    if (s_manager.status_mutex != NULL)
+    {
+        xSemaphoreGive(s_manager.status_mutex);
+    }
+}
 
 static const char *wifi_manager_disconnect_reason_to_string(uint8_t reason)
 {
@@ -151,6 +171,21 @@ static esp_err_t wifi_manager_post_command(wifi_manager_command_type_t type, con
     return ESP_OK;
 }
 
+static void wifi_manager_update_sta_status(bool connected, const char *ip_text)
+{
+    wifi_manager_lock();
+    s_manager.sta_connected = connected;
+    if (ip_text != NULL)
+    {
+        strlcpy(s_manager.current_ip, ip_text, sizeof(s_manager.current_ip));
+    }
+    else
+    {
+        s_manager.current_ip[0] = '\0';
+    }
+    wifi_manager_unlock();
+}
+
 static void wifi_manager_shutdown_active_mode(void)
 {
     esp_err_t ret;
@@ -158,7 +193,12 @@ static void wifi_manager_shutdown_active_mode(void)
     wifi_provision_ap_stop();
     s_manager.mode = WIFI_MANAGER_MODE_IDLE;
     s_manager.retry_count = 0;
+
+    wifi_manager_lock();
     s_manager.current_ssid[0] = '\0';
+    s_manager.current_ip[0] = '\0';
+    s_manager.sta_connected = false;
+    wifi_manager_unlock();
 
     ret = esp_wifi_disconnect();
     if (ret != ESP_OK && ret != ESP_ERR_WIFI_NOT_STARTED && ret != ESP_ERR_WIFI_MODE)
@@ -187,7 +227,12 @@ static esp_err_t wifi_manager_start_sta_internal(const char *ssid, const char *p
 
     wifi_manager_shutdown_active_mode();
 
+    wifi_manager_lock();
     strlcpy(s_manager.current_ssid, ssid, sizeof(s_manager.current_ssid));
+    s_manager.current_ip[0] = '\0';
+    s_manager.sta_connected = false;
+    wifi_manager_unlock();
+
     memcpy(wifi_config.sta.ssid, ssid, strlen(ssid));
     memcpy(wifi_config.sta.password, password, strlen(password));
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
@@ -197,7 +242,7 @@ static esp_err_t wifi_manager_start_sta_internal(const char *ssid, const char *p
     wifi_config.sta.pmf_cfg.required = false;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
-    display_status_show("正在连接WiFi", s_manager.current_ssid);
+    display_status_show("正在连接WiFi", ssid);
 
     ret = esp_wifi_set_mode(WIFI_MODE_STA);
     if (ret != ESP_OK)
@@ -334,6 +379,8 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
                 char disconnected_ssid[WIFI_MANAGER_SSID_MAX_LEN + 1] = {0};
                 uint8_t ssid_len = 0;
 
+                wifi_manager_update_sta_status(false, NULL);
+
                 if (disconnected_event != NULL)
                 {
                     ssid_len = disconnected_event->ssid_len;
@@ -399,6 +446,7 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
     {
         ip_event_got_ip_t *got_ip_event = (ip_event_got_ip_t *)event_data;
         char ip_text[32] = {0};
+        char ip_only[WIFI_MANAGER_IP_MAX_LEN + 1] = {0};
 
         if (s_manager.mode != WIFI_MANAGER_MODE_STA)
         {
@@ -407,6 +455,8 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
 
         s_manager.retry_count = 0;
         snprintf(ip_text, sizeof(ip_text), "IP: " IPSTR, IP2STR(&got_ip_event->ip_info.ip));
+        snprintf(ip_only, sizeof(ip_only), IPSTR, IP2STR(&got_ip_event->ip_info.ip));
+        wifi_manager_update_sta_status(true, ip_only);
         display_status_show("获取IP成功", ip_text);
         display_status_show("WiFi已连接", ip_text);
     }
@@ -522,19 +572,8 @@ static void wifi_manager_reset_button_task(void *arg)
             }
             else if (!reset_triggered && ((esp_timer_get_time() / 1000) - pressed_at_ms >= WIFI_MANAGER_RESET_HOLD_MS))
             {
-                esp_err_t ret = wifi_storage_clear();
                 reset_triggered = true;
-
-                if (ret != ESP_OK)
-                {
-                    display_status_show("NVS保存失败", "清除 WiFi 配置失败");
-                }
-                else
-                {
-                    display_status_show("配置已清除，重启中", "请稍候...");
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-                    esp_restart();
-                }
+                wifi_manager_reset_config();
             }
         }
         else
@@ -580,6 +619,12 @@ esp_err_t wifi_manager_init(void)
     if (s_manager.sta_netif == NULL || s_manager.ap_netif == NULL)
     {
         return ESP_FAIL;
+    }
+
+    s_manager.status_mutex = xSemaphoreCreateMutex();
+    if (s_manager.status_mutex == NULL)
+    {
+        return ESP_ERR_NO_MEM;
     }
 
     ret = esp_wifi_init(&wifi_init_config);
@@ -641,5 +686,37 @@ esp_err_t wifi_manager_start_ap_provision(void)
     return wifi_manager_post_command(WIFI_MANAGER_CMD_START_AP, NULL, NULL);
 }
 
+esp_err_t wifi_manager_get_status(wifi_manager_status_t *status)
+{
+    if (status == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
 
+    memset(status, 0, sizeof(*status));
 
+    wifi_manager_lock();
+    status->connected = s_manager.sta_connected;
+    status->provisioning = (s_manager.mode == WIFI_MANAGER_MODE_AP);
+    strlcpy(status->ssid, s_manager.current_ssid, sizeof(status->ssid));
+    strlcpy(status->ip, s_manager.current_ip, sizeof(status->ip));
+    strlcpy(status->ap_ssid, s_manager.ap_ssid, sizeof(status->ap_ssid));
+    wifi_manager_unlock();
+    return ESP_OK;
+}
+
+esp_err_t wifi_manager_reset_config(void)
+{
+    esp_err_t ret = wifi_storage_clear();
+
+    if (ret != ESP_OK)
+    {
+        display_status_show("NVS保存失败", "清除 WiFi 配置失败");
+        return ret;
+    }
+
+    display_status_show("配置已清除，重启中", "请稍候...");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+    return ESP_OK;
+}
