@@ -14,7 +14,7 @@
 #include "iic.h"
 #include "lcd.h"
 
-#define DISPLAY_STATUS_SYSINFO_LEN 32
+#define DISPLAY_STATUS_SYSINFO_LEN 48
 #define DISPLAY_STATUS_LINE_LEN 128
 #define DISPLAY_STATUS_TOPBAR_HEIGHT 20
 #define DISPLAY_STATUS_LCD_WIDTH 240
@@ -41,29 +41,52 @@ static const char *display_status_translate_exact(const char *text)
         return "";
     }
 
-    if (strcmp(text, "系统启动中") == 0) return "System Boot";
-    if (strcmp(text, "正在初始化WiFi模块") == 0) return "Init WiFi";
-    if (strcmp(text, "正在读取配置") == 0) return "Load Config";
-    if (strcmp(text, "请稍候") == 0) return "Please wait";
-    if (strcmp(text, "未找到WiFi配置") == 0) return "No WiFi Config";
-    if (strcmp(text, "准备进入配网模式") == 0) return "Start AP Setup";
-    if (strcmp(text, "正在连接WiFi") == 0) return "Connecting";
-    if (strcmp(text, "WiFi已连接") == 0) return "WiFi Connected";
-    if (strcmp(text, "获取IP成功") == 0) return "IP Ready";
-    if (strcmp(text, "WiFi连接失败") == 0) return "WiFi Failed";
-    if (strcmp(text, "进入配网模式") == 0) return "AP Provision";
-    if (strcmp(text, "配网网页已启动") == 0) return "Portal Ready";
-    if (strcmp(text, "请连接热点后访问 192.168.4.1") == 0) return "Open 192.168.4.1";
-    if (strcmp(text, "收到新的WiFi配置") == 0) return "New WiFi";
-    if (strcmp(text, "配网成功，正在重连") == 0) return "Saved, Retry";
-    if (strcmp(text, "NVS读取失败") == 0) return "NVS Load Fail";
-    if (strcmp(text, "NVS保存失败") == 0) return "NVS Save Fail";
-    if (strcmp(text, "请重新提交配网信息") == 0) return "Submit again";
-    if (strcmp(text, "配置已清除，重启中") == 0) return "Config Cleared";
-    if (strcmp(text, "请稍候...") == 0) return "Restarting";
-    if (strcmp(text, "清除 WiFi 配置失败") == 0) return "Clear Fail";
-    if (strcmp(text, "正在获取IP") == 0) return "Getting IP";
-    if (strcmp(text, "按键事件") == 0) return "Key Event";
+    if (strcmp(text, "系统启动中") == 0)
+        return "System Boot";
+    if (strcmp(text, "正在初始化WiFi模块") == 0)
+        return "Init WiFi";
+    if (strcmp(text, "正在读取配置") == 0)
+        return "Load Config";
+    if (strcmp(text, "请稍候") == 0)
+        return "Please wait";
+    if (strcmp(text, "未找到WiFi配置") == 0)
+        return "No WiFi Config";
+    if (strcmp(text, "准备进入配网模式") == 0)
+        return "Start AP Setup";
+    if (strcmp(text, "正在连接WiFi") == 0)
+        return "Connecting";
+    if (strcmp(text, "WiFi已连接") == 0)
+        return "WiFi Connected";
+    if (strcmp(text, "获取IP成功") == 0)
+        return "IP Ready";
+    if (strcmp(text, "WiFi连接失败") == 0)
+        return "WiFi Failed";
+    if (strcmp(text, "进入配网模式") == 0)
+        return "AP Provision";
+    if (strcmp(text, "配网网页已启动") == 0)
+        return "Portal Ready";
+    if (strcmp(text, "请连接热点后访问 192.168.4.1") == 0)
+        return "Open 192.168.4.1";
+    if (strcmp(text, "收到新的WiFi配置") == 0)
+        return "New WiFi";
+    if (strcmp(text, "配网成功，正在重连") == 0)
+        return "Saved, Retry";
+    if (strcmp(text, "NVS读取失败") == 0)
+        return "NVS Load Fail";
+    if (strcmp(text, "NVS保存失败") == 0)
+        return "NVS Save Fail";
+    if (strcmp(text, "请重新提交配网信息") == 0)
+        return "Submit again";
+    if (strcmp(text, "配置已清除，重启中") == 0)
+        return "Config Cleared";
+    if (strcmp(text, "请稍候...") == 0)
+        return "Restarting";
+    if (strcmp(text, "清除 WiFi 配置失败") == 0)
+        return "Clear Fail";
+    if (strcmp(text, "正在获取IP") == 0)
+        return "Getting IP";
+    if (strcmp(text, "按键事件") == 0)
+        return "Key Event";
 
     return NULL;
 }
@@ -220,11 +243,16 @@ static void display_status_update_sysinfo_locked(void)
 {
     unsigned int cpu_usage = 0;
     unsigned int idle_percent = 0;
-    size_t total_heap = 0;
-    size_t free_heap = 0;
-    size_t used_heap = 0;
-    unsigned int used_mb_x10 = 0;
-    unsigned int total_mb_x10 = 0;
+    size_t total_ram = 0;
+    size_t free_ram = 0;
+    size_t used_ram = 0;
+    size_t total_psram = 0;
+    size_t free_psram = 0;
+    size_t used_psram = 0;
+    unsigned int used_ram_kb = 0;
+    unsigned int total_ram_kb = 0;
+    unsigned int used_psram_mb_x10 = 0;
+    unsigned int total_psram_mb_x10 = 0;
 
     if (!APP_CONFIG_LCD_SHOW_SYSINFO)
     {
@@ -237,23 +265,34 @@ static void display_status_update_sysinfo_locked(void)
     cpu_usage = (idle_percent <= 100U) ? (100U - idle_percent) : 0U;
 #endif
 
-    total_heap = heap_caps_get_total_size(MALLOC_CAP_8BIT);
-    free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    if (total_heap > 0 && free_heap <= total_heap)
+    total_ram = heap_caps_get_total_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    free_ram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (total_ram > 0 && free_ram <= total_ram)
     {
-        used_heap = total_heap - free_heap;
-        used_mb_x10 = (unsigned int)((used_heap * 10U) / (1024U * 1024U));
-        total_mb_x10 = (unsigned int)((total_heap * 10U) / (1024U * 1024U));
+        used_ram = total_ram - free_ram;
+        used_ram_kb = (unsigned int)(used_ram / 1024U);
+        total_ram_kb = (unsigned int)(total_ram / 1024U);
+    }
+
+    total_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    if (total_psram > 0 && free_psram <= total_psram)
+    {
+        used_psram = total_psram - free_psram;
+        used_psram_mb_x10 = (unsigned int)((used_psram * 10U) / (1024U * 1024U));
+        total_psram_mb_x10 = (unsigned int)((total_psram * 10U) / (1024U * 1024U));
     }
 
     snprintf(s_display_state.sysinfo,
              sizeof(s_display_state.sysinfo),
-             "CPU:%2u%% M:%u.%u/%u.%uMB",
-             cpu_usage,
-             (used_mb_x10 / 10U),
-             (used_mb_x10 % 10U),
-             (total_mb_x10 / 10U),
-             (total_mb_x10 % 10U));
+             "CPU:%02u%% R:%u/%uKB P:%u.%u/%u.%uMB",
+             (unsigned int)cpu_usage,
+             (unsigned int)used_ram_kb,
+             (unsigned int)total_ram_kb,
+             (unsigned int)(used_psram_mb_x10 / 10U),
+             (unsigned int)(used_psram_mb_x10 % 10U),
+             (unsigned int)(total_psram_mb_x10 / 10U),
+             (unsigned int)(total_psram_mb_x10 % 10U));
 }
 
 static void display_status_monitor_task(void *arg)
