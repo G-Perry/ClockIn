@@ -1,10 +1,15 @@
 ﻿#include "app_clockin.h"
 
 #include <stdio.h>
+#include "attendance_client.h"
 #include "display_status.h"
 #include "esp_err.h"
+#include "esp_log.h"
 #include "key_manager.h"
+#include "time_sync.h"
 #include "wifi_manager.h"
+
+static const char *TAG = "app_clockin";
 
 static const char *clockin_key_name(key_manager_key_id_t key)
 {
@@ -30,6 +35,17 @@ static void clockin_key_event_handler(key_manager_key_id_t key, key_manager_even
 
     (void)user_ctx;
 
+    if (key == KEY_MANAGER_KEY1 && event == KEY_MANAGER_EVENT_CLICK)
+    {
+        esp_err_t ret = attendance_client_request();
+        if (ret != ESP_OK)
+        {
+            ESP_LOGE(TAG, "发起打卡请求失败: %s", esp_err_to_name(ret));
+            display_status_show("Attendance", "Net Error");
+        }
+        return;
+    }
+
     snprintf(line2, sizeof(line2), "%s %s", clockin_key_name(key), event_text);
     display_status_show("按键事件", line2);
 }
@@ -43,5 +59,7 @@ void clockin_app_start(void)
     key_manager_set_event_callback(clockin_key_event_handler, NULL);
 
     ESP_ERROR_CHECK(wifi_manager_init());
+    ESP_ERROR_CHECK(time_sync_init());
+    ESP_ERROR_CHECK(attendance_client_init());
     ESP_ERROR_CHECK(wifi_manager_start());
 }

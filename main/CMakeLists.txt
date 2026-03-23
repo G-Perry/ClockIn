@@ -6,8 +6,10 @@
         "."
         "APP"
     REQUIRES
+        attendance_client
         BSP
         display_status
         key_manager
         nvs_flash
+        time_sync
         wifi_manager)
