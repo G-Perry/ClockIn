@@ -65,6 +65,65 @@ typedef struct
 static const char *TAG = "wifi_manager";
 static wifi_manager_context_t s_manager = {0};
 
+static const char *wifi_manager_disconnect_reason_to_string(uint8_t reason)
+{
+    switch (reason)
+    {
+        case WIFI_REASON_BEACON_TIMEOUT:
+            return "BEACON_TIMEOUT";
+        case WIFI_REASON_NO_AP_FOUND:
+            return "NO_AP_FOUND";
+        case WIFI_REASON_AUTH_FAIL:
+            return "AUTH_FAIL";
+        case WIFI_REASON_ASSOC_FAIL:
+            return "ASSOC_FAIL";
+        case WIFI_REASON_HANDSHAKE_TIMEOUT:
+            return "HANDSHAKE_TIMEOUT";
+        case WIFI_REASON_CONNECTION_FAIL:
+            return "CONNECTION_FAIL";
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+            return "NO_AP_FOUND_W_COMPATIBLE_SECURITY";
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+            return "NO_AP_FOUND_IN_AUTHMODE_THRESHOLD";
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+            return "NO_AP_FOUND_IN_RSSI_THRESHOLD";
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+            return "4WAY_HANDSHAKE_TIMEOUT";
+        case WIFI_REASON_802_1X_AUTH_FAILED:
+            return "802_1X_AUTH_FAILED";
+        case WIFI_REASON_TIMEOUT:
+            return "TIMEOUT";
+        default:
+            return "UNKNOWN";
+    }
+}
+
+static const char *wifi_manager_disconnect_hint(uint8_t reason)
+{
+    switch (reason)
+    {
+        case WIFI_REASON_NO_AP_FOUND:
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+            return "未找到热点，请确认2.4G";
+
+        case WIFI_REASON_AUTH_FAIL:
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT:
+            return "认证失败，请检查密码";
+
+        case WIFI_REASON_ASSOC_FAIL:
+        case WIFI_REASON_CONNECTION_FAIL:
+        case WIFI_REASON_BEACON_TIMEOUT:
+        case WIFI_REASON_TIMEOUT:
+            return "连接异常，请重试";
+
+        default:
+            return "连接失败，请重试";
+    }
+}
+
 static esp_err_t wifi_manager_post_command(wifi_manager_command_type_t type, const char *ssid, const char *password)
 {
     wifi_manager_command_t command = {0};
@@ -270,6 +329,29 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
                 break;
 
             case WIFI_EVENT_STA_DISCONNECTED:
+            {
+                wifi_event_sta_disconnected_t *disconnected_event = (wifi_event_sta_disconnected_t *)event_data;
+                char disconnected_ssid[WIFI_MANAGER_SSID_MAX_LEN + 1] = {0};
+                uint8_t ssid_len = 0;
+
+                if (disconnected_event != NULL)
+                {
+                    ssid_len = disconnected_event->ssid_len;
+                    if (ssid_len > WIFI_MANAGER_SSID_MAX_LEN)
+                    {
+                        ssid_len = WIFI_MANAGER_SSID_MAX_LEN;
+                    }
+
+                    memcpy(disconnected_ssid, disconnected_event->ssid, ssid_len);
+                    disconnected_ssid[ssid_len] = '\0';
+                    ESP_LOGW(TAG,
+                             "STA 断开: ssid=%s reason=%u(%s) rssi=%d",
+                             disconnected_ssid[0] != '\0' ? disconnected_ssid : s_manager.current_ssid,
+                             disconnected_event->reason,
+                             wifi_manager_disconnect_reason_to_string(disconnected_event->reason),
+                             disconnected_event->rssi);
+                }
+
                 if (s_manager.mode != WIFI_MANAGER_MODE_STA)
                 {
                     break;
@@ -278,17 +360,36 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
                 s_manager.retry_count++;
                 if (s_manager.retry_count <= WIFI_MANAGER_MAX_RETRY_COUNT)
                 {
-                    display_status_showf("WiFi连接失败", "重试 %u/%u", s_manager.retry_count, WIFI_MANAGER_MAX_RETRY_COUNT);
+                    const char *hint = "连接失败，请重试";
+
+                    if (disconnected_event != NULL)
+                    {
+                        hint = wifi_manager_disconnect_hint(disconnected_event->reason);
+                    }
+
+                    display_status_show("WiFi连接失败", hint);
                     esp_wifi_connect();
                 }
                 else
                 {
-                    display_status_show("WiFi连接失败", "超过重试次数，切换配网");
+                    const char *hint = "超过重试次数，切换配网";
+
+                    if (disconnected_event != NULL &&
+                        (disconnected_event->reason == WIFI_REASON_NO_AP_FOUND ||
+                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY ||
+                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD ||
+                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD))
+                    {
+                        hint = "未找到热点，切换配网";
+                    }
+
+                    display_status_show("WiFi连接失败", hint);
                     s_manager.mode = WIFI_MANAGER_MODE_TRANSITION;
                     s_manager.retry_count = 0;
                     wifi_manager_post_command(WIFI_MANAGER_CMD_START_AP, NULL, NULL);
                 }
                 break;
+            }
 
             default:
                 break;
@@ -539,4 +640,6 @@ esp_err_t wifi_manager_start_ap_provision(void)
 {
     return wifi_manager_post_command(WIFI_MANAGER_CMD_START_AP, NULL, NULL);
 }
+
+
 
