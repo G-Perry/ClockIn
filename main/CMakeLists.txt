@@ -7,7 +7,9 @@
         "APP"
     REQUIRES
         attendance_client
+        attendance_image_client
         BSP
+        camera_capture
         display_status
         key_manager
         nvs_flash
