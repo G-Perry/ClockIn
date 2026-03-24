@@ -70,11 +70,11 @@ uint8_t ui_pages_get_phase_count(ui_pages_view_t view)
     switch (view)
     {
         case UI_PAGES_VIEW_STANDBY:
-            return 3;
+            return 1;
         case UI_PAGES_VIEW_WIFI_INFO:
-            return 4;
+            return 1;
         case UI_PAGES_VIEW_DEVICE_INFO:
-            return 2;
+            return 1;
         case UI_PAGES_VIEW_LAST_RESULT:
             return 3;
         case UI_PAGES_VIEW_DEBUG:
@@ -104,58 +104,56 @@ void ui_pages_show_view(ui_pages_view_t view, uint8_t phase)
     switch (view)
     {
         case UI_PAGES_VIEW_STANDBY:
-            switch (phase)
+            snprintf(line1, sizeof(line1), "WiFi: %s", wifi_status.connected ? "Connected" : "Disconnected");
+            snprintf(line2, sizeof(line2), "IP: %s", wifi_status.connected && wifi_status.ip[0] != '\0' ? wifi_status.ip : "--");
             {
-                case 0:
-                    ui_pages_show_text("Ready", wifi_status.connected ? "WiFi: Connected" : "WiFi: Disconnected");
-                    break;
-                case 1:
-                    snprintf(line2, sizeof(line2), "IP: %s", wifi_status.connected && wifi_status.ip[0] != '\0' ? wifi_status.ip : "--");
-                    ui_pages_show_text("Ready", line2);
-                    break;
-                default:
-                    snprintf(line2, sizeof(line2), "Device: %s", APP_CONFIG_ATTENDANCE_DEVICE_ID);
-                    ui_pages_show_text("Ready", line2);
-                    break;
+                char line3[UI_PAGES_LINE_LEN] = {0};
+                snprintf(line3, sizeof(line3), "Device: %s", APP_CONFIG_ATTENDANCE_DEVICE_ID);
+                display_status_show_dashboard("Ready", line1, line2, line3);
             }
             break;
 
         case UI_PAGES_VIEW_WIFI_INFO:
-            switch (phase)
+        {
+            char detail1[UI_PAGES_LINE_LEN] = {0};
+            char detail2[UI_PAGES_LINE_LEN] = {0};
+            char detail3[UI_PAGES_LINE_LEN] = {0};
+
+            snprintf(detail1,
+                     sizeof(detail1),
+                     "State: %s",
+                     wifi_status.connected ? "Connected" : (wifi_status.provisioning ? "Provisioning" : "Disconnected"));
+            snprintf(detail2,
+                     sizeof(detail2),
+                     "%s: %s",
+                     wifi_status.connected ? "SSID" : "AP",
+                     wifi_status.connected ? (wifi_status.ssid[0] != '\0' ? wifi_status.ssid : "--")
+                                          : (wifi_status.ap_ssid[0] != '\0' ? wifi_status.ap_ssid : "--"));
+            if (wifi_status.connected)
             {
-                case 0:
-                    ui_pages_show_text("WiFi Info", wifi_status.connected ? "Connected" : (wifi_status.provisioning ? "Provisioning" : "Disconnected"));
-                    break;
-                case 1:
-                    snprintf(line2,
-                             sizeof(line2),
-                             "%s",
-                             wifi_status.connected ? (wifi_status.ssid[0] != '\0' ? wifi_status.ssid : "--") : (wifi_status.ap_ssid[0] != '\0' ? wifi_status.ap_ssid : "--"));
-                    ui_pages_show_text("SSID/AP", line2);
-                    break;
-                case 2:
-                    snprintf(line2, sizeof(line2), "%s", wifi_status.ip[0] != '\0' ? wifi_status.ip : "--");
-                    ui_pages_show_text("IP", line2);
-                    break;
-                default:
-                    snprintf(line2, sizeof(line2), "Mode: %s", wifi_status.provisioning ? "AP" : "STA");
-                    ui_pages_show_text("WiFi Info", line2);
-                    break;
+                snprintf(detail3, sizeof(detail3), "IP: %s", wifi_status.ip[0] != '\0' ? wifi_status.ip : "--");
             }
+            else
+            {
+                snprintf(detail3, sizeof(detail3), "Mode: %s", wifi_status.provisioning ? "AP" : "STA");
+            }
+
+            display_status_show_dashboard("WiFi Info", detail1, detail2, detail3);
             break;
+        }
 
         case UI_PAGES_VIEW_DEVICE_INFO:
-            switch (phase)
-            {
-                case 0:
-                    snprintf(line2, sizeof(line2), "%s", APP_CONFIG_ATTENDANCE_DEVICE_ID);
-                    ui_pages_show_text("Device Info", line2);
-                    break;
-                default:
-                    ui_pages_show_text("Board", "DNESP32S3");
-                    break;
-            }
+        {
+            char detail1[UI_PAGES_LINE_LEN] = {0};
+            char detail2[UI_PAGES_LINE_LEN] = {0};
+            char detail3[UI_PAGES_LINE_LEN] = {0};
+
+            snprintf(detail1, sizeof(detail1), "Device: %s", APP_CONFIG_ATTENDANCE_DEVICE_ID);
+            snprintf(detail2, sizeof(detail2), "Board: DNESP32S3");
+            snprintf(detail3, sizeof(detail3), "App: ClockIn");
+            display_status_show_dashboard("Device Info", detail1, detail2, detail3);
             break;
+        }
 
         case UI_PAGES_VIEW_LAST_RESULT:
             switch (phase)

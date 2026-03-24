@@ -1,4 +1,4 @@
-﻿#include "time_sync.h"
+#include "time_sync.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,11 +11,11 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "app_config.h"
-#include "display_status.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
+#include "startup_status.h"
 
 #define TIME_SYNC_TASK_STACK_SIZE 4096
 #define TIME_SYNC_TASK_PRIORITY   4
@@ -67,9 +67,9 @@ static void time_sync_notification_cb(struct timeval *tv)
     ESP_LOGI(TAG, "SNTP 时间同步成功");
     time_sync_log_local_time();
 
-    if (APP_CONFIG_TIME_SYNC_SHOW_STATUS)
+    if (startup_status_is_active())
     {
-        display_status_show("时间同步成功", "系统时间已更新");
+        startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Synced");
     }
 }
 
@@ -91,6 +91,10 @@ static void time_sync_event_handler(void *arg, esp_event_base_t event_base, int3
     if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
     {
         ESP_LOGI(TAG, "检测到 STA 获取 IP，准备启动 SNTP 同步");
+        if (startup_status_is_active())
+        {
+            startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Syncing");
+        }
         time_sync_post_start();
     }
 }
@@ -115,12 +119,6 @@ static void time_sync_task(void *arg)
 
         s_time_sync.sync_in_progress = true;
         s_time_sync.synchronized = time_sync_has_valid_time();
-
-        if (APP_CONFIG_TIME_SYNC_SHOW_STATUS)
-        {
-            display_status_show("时间同步中", "正在从网络校时");
-        }
-
         ESP_LOGI(TAG, "启动 SNTP，同步服务器: %s", APP_CONFIG_TIME_SYNC_SERVER);
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_sntp_start());
 
@@ -134,25 +132,22 @@ static void time_sync_task(void *arg)
                 s_time_sync.sync_in_progress = false;
                 ESP_LOGI(TAG, "SNTP 同步完成，耗时轮次: %d", retry);
                 time_sync_log_local_time();
-                if (APP_CONFIG_TIME_SYNC_SHOW_STATUS)
+                if (startup_status_is_active())
                 {
-                    display_status_show("时间同步成功", "系统时间已更新");
+                    startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Synced");
                 }
                 break;
             }
 
-            ESP_LOGI(TAG,
-                     "等待时间同步... (%d/%d)",
-                     retry,
-                     APP_CONFIG_TIME_SYNC_RETRY_COUNT);
+            ESP_LOGI(TAG, "等待时间同步... (%d/%d)", retry, APP_CONFIG_TIME_SYNC_RETRY_COUNT);
 
             if (retry == APP_CONFIG_TIME_SYNC_RETRY_COUNT)
             {
                 s_time_sync.sync_in_progress = false;
                 ESP_LOGW(TAG, "SNTP 同步超时，当前继续使用已有系统时间");
-                if (APP_CONFIG_TIME_SYNC_SHOW_STATUS)
+                if (startup_status_is_active())
                 {
-                    display_status_show("时间同步失败", "继续使用当前时间");
+                    startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Sync Fail");
                 }
             }
         }
@@ -169,6 +164,8 @@ esp_err_t time_sync_init(void)
         return ESP_OK;
     }
 
+    startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Init...");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_TIME, false);
     setenv("TZ", APP_CONFIG_TIME_SYNC_TIMEZONE, 1);
     tzset();
 
@@ -179,6 +176,7 @@ esp_err_t time_sync_init(void)
     ret = esp_netif_sntp_init(&config);
     if (ret != ESP_OK)
     {
+        startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Sync Fail");
         return ret;
     }
 
@@ -207,6 +205,9 @@ esp_err_t time_sync_init(void)
 
     s_time_sync.synchronized = time_sync_has_valid_time();
     s_time_sync.initialized = true;
+    startup_status_set_line(STARTUP_STATUS_ITEM_TIME, "Time: Ready");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_TIME, true);
+    startup_status_try_finish();
     ESP_LOGI(TAG, "时间同步模块已初始化，时区: %s", APP_CONFIG_TIME_SYNC_TIMEZONE);
     return ESP_OK;
 }

@@ -4,4 +4,5 @@ idf_component_register(
     REQUIRES
         attendance_image_client
         camera_capture
+        startup_status
         ui_pages)

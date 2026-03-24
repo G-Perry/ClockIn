@@ -9,6 +9,7 @@
 #include "attendance_image_client.h"
 #include "camera_capture.h"
 #include "esp_log.h"
+#include "startup_status.h"
 #include "ui_pages.h"
 
 #define CLOCKIN_FLOW_RESULT_HOLD_MS   3000
@@ -48,20 +49,22 @@ static clockin_flow_context_t s_clockin_flow = {0};
 
 static void clockin_flow_show_state(clockin_flow_state_t state, const attendance_image_client_info_t *info)
 {
+    if (state == CLOCKIN_FLOW_STATE_IDLE && startup_status_is_active())
+    {
+        return;
+    }
+
     switch (state)
     {
         case CLOCKIN_FLOW_STATE_IDLE:
             ui_pages_show_view(UI_PAGES_VIEW_STANDBY, 0);
             break;
-
         case CLOCKIN_FLOW_STATE_CAPTURING:
             ui_pages_show_capturing();
             break;
-
         case CLOCKIN_FLOW_STATE_UPLOADING:
             ui_pages_show_uploading();
             break;
-
         case CLOCKIN_FLOW_STATE_RESULT_SUCCESS:
         case CLOCKIN_FLOW_STATE_RESULT_FAILED:
         case CLOCKIN_FLOW_STATE_RESULT_DUPLICATE:
@@ -70,11 +73,9 @@ static void clockin_flow_show_state(clockin_flow_state_t state, const attendance
         case CLOCKIN_FLOW_STATE_RESULT_NET_ERROR:
             ui_pages_show_result(info);
             break;
-
         case CLOCKIN_FLOW_STATE_COOLDOWN:
             ui_pages_show_cooldown();
             break;
-
         default:
             break;
     }
@@ -148,7 +149,7 @@ static void clockin_flow_task(void *arg)
         ret = camera_capture_take(&frame);
         if (ret != ESP_OK)
         {
-            ESP_LOGE(TAG, "抓拍失败: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "capture failed: %s", esp_err_to_name(ret));
             info.result = ATTENDANCE_IMAGE_RESULT_FAILED;
             strlcpy(info.error, esp_err_to_name(ret), sizeof(info.error));
             result_state = CLOCKIN_FLOW_STATE_RESULT_FAILED;
@@ -163,7 +164,7 @@ static void clockin_flow_task(void *arg)
             if (ret != ESP_OK)
             {
                 ESP_LOGW(TAG,
-                         "上传阶段返回错误: %s, result=%s",
+                         "upload step returned: %s, result=%s",
                          esp_err_to_name(ret),
                          attendance_image_client_result_text(upload_result));
             }
@@ -183,10 +184,17 @@ static void clockin_flow_task(void *arg)
 
 esp_err_t clockin_flow_init(void)
 {
+    esp_err_t ret;
+
     if (s_clockin_flow.initialized)
     {
         return ESP_OK;
     }
+
+    startup_status_set_line(STARTUP_STATUS_ITEM_FLOW, "Flow: Init...");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_FLOW, false);
+    startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: On-Demand");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_CAMERA, true);
 
     s_clockin_flow.state_mutex = xSemaphoreCreateMutex();
     if (s_clockin_flow.state_mutex == NULL)
@@ -210,19 +218,33 @@ esp_err_t clockin_flow_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_ERROR_CHECK(camera_capture_init());
-    ESP_ERROR_CHECK(attendance_image_client_init());
+
+    ret = attendance_image_client_init();
+    if (ret != ESP_OK)
+    {
+        startup_status_set_line(STARTUP_STATUS_ITEM_FLOW, "Flow: Upload Err");
+        return ret;
+    }
 
     s_clockin_flow.state = CLOCKIN_FLOW_STATE_IDLE;
     s_clockin_flow.initialized = true;
+    startup_status_set_line(STARTUP_STATUS_ITEM_FLOW, "Flow: Ready");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_FLOW, true);
+    startup_status_try_finish();
     clockin_flow_show_state(CLOCKIN_FLOW_STATE_IDLE, NULL);
-    ESP_LOGI(TAG, "打卡业务状态机已初始化");
+    ESP_LOGI(TAG, "clockin flow ready");
     return ESP_OK;
 }
 
 void clockin_flow_trigger(void)
 {
     clockin_flow_command_t command = CLOCKIN_FLOW_CMD_TRIGGER;
+
+    if (startup_status_is_active())
+    {
+        ESP_LOGI(TAG, "startup active, trigger ignored");
+        return;
+    }
 
     if (!s_clockin_flow.initialized)
     {

@@ -1,6 +1,7 @@
 #include "wifi_manager.h"
 
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -16,14 +17,15 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/inet.h"
+#include "startup_status.h"
 #include "wifi_provision_ap.h"
 #include "wifi_storage.h"
 
-#define WIFI_MANAGER_MAX_RETRY_COUNT 5
-#define WIFI_MANAGER_COMMAND_QUEUE_LENGTH 8
-#define WIFI_MANAGER_AP_PASSWORD "12345678"
-#define WIFI_MANAGER_RESET_GPIO GPIO_NUM_0
-#define WIFI_MANAGER_RESET_HOLD_MS 5000
+#define WIFI_MANAGER_MAX_RETRY_COUNT       5
+#define WIFI_MANAGER_COMMAND_QUEUE_LENGTH  8
+#define WIFI_MANAGER_AP_PASSWORD           "12345678"
+#define WIFI_MANAGER_RESET_GPIO            GPIO_NUM_0
+#define WIFI_MANAGER_RESET_HOLD_MS         5000
 
 typedef enum
 {
@@ -83,6 +85,30 @@ static void wifi_manager_unlock(void)
     {
         xSemaphoreGive(s_manager.status_mutex);
     }
+}
+
+static void wifi_manager_startup_status(const char *text)
+{
+    if (startup_status_is_active() && text != NULL)
+    {
+        startup_status_set_line(STARTUP_STATUS_ITEM_WIFI, text);
+    }
+}
+
+static void wifi_manager_startup_statusf(const char *format, ...)
+{
+    char text[96] = {0};
+    va_list args;
+
+    if (!startup_status_is_active() || format == NULL)
+    {
+        return;
+    }
+
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    startup_status_set_line(STARTUP_STATUS_ITEM_WIFI, text);
 }
 
 static const char *wifi_manager_disconnect_reason_to_string(uint8_t reason)
@@ -226,6 +252,7 @@ static esp_err_t wifi_manager_start_sta_internal(const char *ssid, const char *p
     }
 
     wifi_manager_shutdown_active_mode();
+    startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, false);
 
     wifi_manager_lock();
     strlcpy(s_manager.current_ssid, ssid, sizeof(s_manager.current_ssid));
@@ -242,7 +269,7 @@ static esp_err_t wifi_manager_start_sta_internal(const char *ssid, const char *p
     wifi_config.sta.pmf_cfg.required = false;
     wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
 
-    display_status_show("正在连接WiFi", ssid);
+    wifi_manager_startup_statusf("WiFi: Join %s", ssid);
 
     ret = esp_wifi_set_mode(WIFI_MODE_STA);
     if (ret != ESP_OK)
@@ -283,12 +310,12 @@ static esp_err_t wifi_manager_handle_provision_submit(const char *ssid, const ch
         return ESP_ERR_INVALID_ARG;
     }
 
-    display_status_show("收到新的WiFi配置", ssid);
+    wifi_manager_startup_statusf("WiFi: New Cfg %s", ssid);
 
     ret = wifi_storage_save(ssid, password);
     if (ret != ESP_OK)
     {
-        display_status_show("NVS保存失败", "请重新提交配网信息");
+        wifi_manager_startup_status("WiFi: Save Err");
         return ret;
     }
 
@@ -308,6 +335,7 @@ static esp_err_t wifi_manager_start_ap_internal(void)
     }
 
     wifi_manager_shutdown_active_mode();
+    startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, false);
 
     memcpy(wifi_config.ap.ssid, s_manager.ap_ssid, strlen(s_manager.ap_ssid));
     memcpy(wifi_config.ap.password, WIFI_MANAGER_AP_PASSWORD, strlen(WIFI_MANAGER_AP_PASSWORD));
@@ -317,7 +345,7 @@ static esp_err_t wifi_manager_start_ap_internal(void)
     wifi_config.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
     wifi_config.ap.pmf_cfg.required = false;
 
-    display_status_showf("进入配网模式", "热点: %s", s_manager.ap_ssid);
+    wifi_manager_startup_statusf("WiFi: AP %s", s_manager.ap_ssid);
 
     ret = esp_wifi_set_mode(WIFI_MODE_AP);
     if (ret != ESP_OK)
@@ -348,11 +376,12 @@ static esp_err_t wifi_manager_start_ap_internal(void)
     ret = wifi_provision_ap_start(&provision_config);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "配网网页启动失败: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "配网页面启动失败: %s", esp_err_to_name(ret));
+        wifi_manager_startup_status("WiFi: Portal Err");
         return ret;
     }
 
-    display_status_show("配网网页已启动", "请连接热点后访问 192.168.4.1");
+    wifi_manager_startup_status("WiFi: Portal Ready");
     return ESP_OK;
 }
 
@@ -365,12 +394,12 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
         switch (event_id)
         {
             case WIFI_EVENT_STA_START:
-                display_status_show("正在连接WiFi", s_manager.current_ssid);
+                wifi_manager_startup_statusf("WiFi: Join %s", s_manager.current_ssid);
                 esp_wifi_connect();
                 break;
 
             case WIFI_EVENT_STA_CONNECTED:
-                display_status_show("WiFi已连接", "正在获取IP");
+                wifi_manager_startup_status("WiFi: Getting IP");
                 break;
 
             case WIFI_EVENT_STA_DISCONNECTED:
@@ -380,6 +409,10 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
                 uint8_t ssid_len = 0;
 
                 wifi_manager_update_sta_status(false, NULL);
+                if (startup_status_is_active())
+                {
+                    startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, false);
+                }
 
                 if (disconnected_event != NULL)
                 {
@@ -414,23 +447,19 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
                         hint = wifi_manager_disconnect_hint(disconnected_event->reason);
                     }
 
-                    display_status_show("WiFi连接失败", hint);
+                    wifi_manager_startup_statusf("WiFi: %s", hint);
                     esp_wifi_connect();
                 }
                 else
                 {
-                    const char *hint = "超过重试次数，切换配网";
+                    const char *hint = "连接异常，请重试";
 
-                    if (disconnected_event != NULL &&
-                        (disconnected_event->reason == WIFI_REASON_NO_AP_FOUND ||
-                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY ||
-                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD ||
-                         disconnected_event->reason == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD))
+                    if (disconnected_event != NULL)
                     {
-                        hint = "未找到热点，切换配网";
+                        hint = wifi_manager_disconnect_hint(disconnected_event->reason);
                     }
 
-                    display_status_show("WiFi连接失败", hint);
+                    wifi_manager_startup_statusf("WiFi: %s", hint);
                     s_manager.mode = WIFI_MANAGER_MODE_TRANSITION;
                     s_manager.retry_count = 0;
                     wifi_manager_post_command(WIFI_MANAGER_CMD_START_AP, NULL, NULL);
@@ -445,7 +474,6 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
     {
         ip_event_got_ip_t *got_ip_event = (ip_event_got_ip_t *)event_data;
-        char ip_text[32] = {0};
         char ip_only[WIFI_MANAGER_IP_MAX_LEN + 1] = {0};
 
         if (s_manager.mode != WIFI_MANAGER_MODE_STA)
@@ -454,11 +482,11 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
         }
 
         s_manager.retry_count = 0;
-        snprintf(ip_text, sizeof(ip_text), "IP: " IPSTR, IP2STR(&got_ip_event->ip_info.ip));
         snprintf(ip_only, sizeof(ip_only), IPSTR, IP2STR(&got_ip_event->ip_info.ip));
         wifi_manager_update_sta_status(true, ip_only);
-        display_status_show("获取IP成功", ip_text);
-        display_status_show("WiFi已连接", ip_text);
+        wifi_manager_startup_statusf("WiFi: IP %s", ip_only);
+        startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, true);
+        startup_status_try_finish();
     }
 }
 
@@ -482,26 +510,26 @@ static void wifi_manager_command_task(void *arg)
         switch (command.type)
         {
             case WIFI_MANAGER_CMD_START:
-                display_status_show("正在读取配置", "请稍候");
+                wifi_manager_startup_status("WiFi: Load Config");
                 ret = wifi_storage_load(ssid, sizeof(ssid), password, sizeof(password), &configured);
                 if (ret != ESP_OK)
                 {
-                    display_status_show("NVS读取失败", esp_err_to_name(ret));
+                    wifi_manager_startup_status("WiFi: Read Err");
                     ret = wifi_manager_start_ap_internal();
                     if (ret != ESP_OK)
                     {
-                        display_status_show("进入配网模式", esp_err_to_name(ret));
+                        wifi_manager_startup_status("WiFi: Enter AP Err");
                     }
                     break;
                 }
 
                 if (!configured)
                 {
-                    display_status_show("未找到WiFi配置", "准备进入配网模式");
+                    wifi_manager_startup_status("WiFi: Wait Config");
                     ret = wifi_manager_start_ap_internal();
                     if (ret != ESP_OK)
                     {
-                        display_status_show("进入配网模式", esp_err_to_name(ret));
+                        wifi_manager_startup_status("WiFi: Enter AP Err");
                     }
                     break;
                 }
@@ -509,7 +537,7 @@ static void wifi_manager_command_task(void *arg)
                 ret = wifi_manager_start_sta_internal(ssid, password);
                 if (ret != ESP_OK)
                 {
-                    display_status_show("WiFi连接失败", esp_err_to_name(ret));
+                    wifi_manager_startup_status("WiFi: Start Conn Err");
                 }
                 break;
 
@@ -517,7 +545,7 @@ static void wifi_manager_command_task(void *arg)
                 ret = wifi_manager_start_sta_internal(command.ssid, command.password);
                 if (ret != ESP_OK)
                 {
-                    display_status_show("WiFi连接失败", esp_err_to_name(ret));
+                    wifi_manager_startup_status("WiFi: Start Conn Err");
                 }
                 break;
 
@@ -525,17 +553,17 @@ static void wifi_manager_command_task(void *arg)
                 ret = wifi_manager_start_ap_internal();
                 if (ret != ESP_OK)
                 {
-                    display_status_show("进入配网模式", esp_err_to_name(ret));
+                    wifi_manager_startup_status("WiFi: Enter AP Err");
                 }
                 break;
 
             case WIFI_MANAGER_CMD_APPLY_NEW_CONFIG:
-                display_status_show("配网成功，正在重连", command.ssid);
+                wifi_manager_startup_statusf("WiFi: Join %s", command.ssid);
                 vTaskDelay(pdMS_TO_TICKS(300));
                 ret = wifi_manager_start_sta_internal(command.ssid, command.password);
                 if (ret != ESP_OK)
                 {
-                    display_status_show("WiFi连接失败", esp_err_to_name(ret));
+                    wifi_manager_startup_status("WiFi: Start Conn Err");
                 }
                 break;
 
@@ -560,7 +588,6 @@ static void wifi_manager_reset_button_task(void *arg)
     gpio_config_data.pin_bit_mask = 1ULL << WIFI_MANAGER_RESET_GPIO;
     gpio_config(&gpio_config_data);
 
-    /* TODO: 后续如果接入统一按键驱动，可把这里替换成独立 key 模块。 */
     while (1)
     {
         if (gpio_get_level(WIFI_MANAGER_RESET_GPIO) == 0)
@@ -596,21 +623,27 @@ esp_err_t wifi_manager_init(void)
         return ESP_OK;
     }
 
+    startup_status_set_line(STARTUP_STATUS_ITEM_WIFI, "WiFi: Init...");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, false);
+
     ret = wifi_storage_init();
     if (ret != ESP_OK)
     {
+        wifi_manager_startup_status("WiFi: Store Err");
         return ret;
     }
 
     ret = esp_netif_init();
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE)
     {
+        wifi_manager_startup_status("WiFi: Netif Err");
         return ret;
     }
 
     ret = esp_event_loop_create_default();
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE)
     {
+        wifi_manager_startup_status("WiFi: Event Err");
         return ret;
     }
 
@@ -618,6 +651,7 @@ esp_err_t wifi_manager_init(void)
     s_manager.ap_netif = esp_netif_create_default_wifi_ap();
     if (s_manager.sta_netif == NULL || s_manager.ap_netif == NULL)
     {
+        wifi_manager_startup_status("WiFi: Netif Create Err");
         return ESP_FAIL;
     }
 
@@ -630,6 +664,7 @@ esp_err_t wifi_manager_init(void)
     ret = esp_wifi_init(&wifi_init_config);
     if (ret != ESP_OK)
     {
+        wifi_manager_startup_status("WiFi: Init Fail");
         return ret;
     }
 
@@ -668,6 +703,7 @@ esp_err_t wifi_manager_init(void)
     }
 
     s_manager.initialized = true;
+    wifi_manager_startup_status("WiFi: Ready");
     return ESP_OK;
 }
 

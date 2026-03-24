@@ -75,13 +75,16 @@ void spi2_write_data(spi_device_handle_t handle, const uint8_t *data, int len)
 
     if (len == 0)
     {
-        return;                                     /* 长度为0 没有数据要传输 */
+        return;                                     /* ????? ???????????*/
     }
 
-    t.length = len * 8;                             /* 要传输的位数 一个字节 8位 */
-    t.tx_buffer = data;                             /* 将命令填充进去 */
-    ret = spi_device_polling_transmit(handle, &t);  /* 开始传输 */
-    ESP_ERROR_CHECK(ret);                           /* 一般不会有问题 */
+    t.length = len * 8;                             /* ????????? ???????8??*/
+    t.tx_buffer = data;                             /* ???????????*/
+    ret = spi_device_polling_transmit(handle, &t);  /* ???????*/
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE("spi", "spi2_write_data failed: %s, len=%d", esp_err_to_name(ret), len);
+    }
 }
 
 /**

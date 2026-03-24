@@ -1,14 +1,14 @@
-﻿#include "camera_capture.h"
+#include "camera_capture.h"
 
 #include <stdbool.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "driver/gpio.h"
-#include "display_status.h"
+#include "esp_camera.h"
 #include "esp_log.h"
 #include "esp_psram.h"
-#include "sensor.h"
+#include "startup_status.h"
 #include "xl9555.h"
 
 #define CAMERA_CAPTURE_PIN_PWDN     GPIO_NUM_NC
@@ -28,9 +28,9 @@
 #define CAMERA_CAPTURE_PIN_HREF     GPIO_NUM_48
 #define CAMERA_CAPTURE_PIN_PCLK     GPIO_NUM_45
 
-#define CAMERA_CAPTURE_XCLK_HZ          24000000
+#define CAMERA_CAPTURE_XCLK_HZ          20000000
 #define CAMERA_CAPTURE_JPEG_QUALITY     12
-#define CAMERA_CAPTURE_FB_COUNT_PSRAM   2
+#define CAMERA_CAPTURE_FB_COUNT_PSRAM   1
 #define CAMERA_CAPTURE_FB_COUNT_DRAM    1
 
 static const char *TAG = "camera_capture";
@@ -57,19 +57,17 @@ static const char *camera_capture_pixformat_name(pixformat_t format)
 
 static void camera_capture_prepare_power(void)
 {
-    /* OV5640 的 PWDN/RESET 由板载 XL9555 扩展 IO 控制。 */
     xl9555_pin_write(OV_PWDN_IO, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(30));
     xl9555_pin_write(OV_RESET_IO, 0);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(50));
     xl9555_pin_write(OV_RESET_IO, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(50));
 }
 
 esp_err_t camera_capture_init(void)
 {
     camera_config_t config = {0};
-    sensor_t *sensor = NULL;
     esp_err_t ret;
 
     if (s_camera_initialized)
@@ -97,7 +95,8 @@ esp_err_t camera_capture_init(void)
         return ESP_OK;
     }
 
-    display_status_show("Camera Init...", "Please wait");
+    startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Init...");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_CAMERA, false);
     camera_capture_prepare_power();
 
     config.pin_pwdn = CAMERA_CAPTURE_PIN_PWDN;
@@ -116,8 +115,6 @@ esp_err_t camera_capture_init(void)
     config.pin_vsync = CAMERA_CAPTURE_PIN_VSYNC;
     config.pin_href = CAMERA_CAPTURE_PIN_HREF;
     config.pin_pclk = CAMERA_CAPTURE_PIN_PCLK;
-
-    /* 先用 JPEG + QVGA，优先保证稳定抓拍。 */
     config.xclk_freq_hz = CAMERA_CAPTURE_XCLK_HZ;
     config.ledc_timer = LEDC_TIMER_0;
     config.ledc_channel = LEDC_CHANNEL_0;
@@ -131,31 +128,25 @@ esp_err_t camera_capture_init(void)
     ret = esp_camera_init(&config);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "摄像头初始化失败: %s", esp_err_to_name(ret));
-        display_status_show("Capture Fail", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "camera init failed: %s", esp_err_to_name(ret));
+        startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Init Fail");
         xSemaphoreGive(s_camera_mutex);
         return ret;
     }
 
-    sensor = esp_camera_sensor_get();
-    if (sensor != NULL)
-    {
-        if (sensor->id.PID == OV5640_PID)
-        {
-            sensor->set_vflip(sensor, 1);
-        }
-
-        ESP_LOGI(TAG,
-                 "Camera ready: PID=0x%04X framesize=%d format=%s fb_count=%d fb_location=%s",
-                 sensor->id.PID,
-                 config.frame_size,
-                 camera_capture_pixformat_name(config.pixel_format),
-                 config.fb_count,
-                 config.fb_location == CAMERA_FB_IN_PSRAM ? "PSRAM" : "DRAM");
-    }
+    ESP_LOGI(TAG,
+             "Camera ready: framesize=%d format=%s fb_count=%d fb_location=%s",
+             config.frame_size,
+             camera_capture_pixformat_name(config.pixel_format),
+             config.fb_count,
+             config.fb_location == CAMERA_FB_IN_PSRAM ? "PSRAM" : "DRAM");
 
     s_camera_initialized = true;
-    display_status_show("Camera Ready", "OV5640 JPEG");
+    startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Ready JPEG");
+    startup_status_set_ready(STARTUP_STATUS_ITEM_CAMERA, true);
+    if (startup_status_is_active()) {
+        startup_status_try_finish();
+    }
     xSemaphoreGive(s_camera_mutex);
     return ESP_OK;
 }

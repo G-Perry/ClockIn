@@ -1,4 +1,4 @@
-﻿#include "display_status.h"
+#include "display_status.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -13,16 +13,68 @@
 #include "app_config.h"
 #include "iic.h"
 #include "lcd.h"
+#include "xl9555.h"
 
-#define DISPLAY_STATUS_SYSINFO_LEN 48
-#define DISPLAY_STATUS_LINE_LEN 128
-#define DISPLAY_STATUS_TOPBAR_HEIGHT 20
-#define DISPLAY_STATUS_LCD_WIDTH 240
+#define DISPLAY_STATUS_SYSINFO_LEN      48
+#define DISPLAY_STATUS_LINE_LEN         128
+#define DISPLAY_STATUS_TOPBAR_HEIGHT    20
+#define DISPLAY_STATUS_LCD_WIDTH        240
+#define DISPLAY_STATUS_FOOTER_TEXT      "ClockIn"
+
+#define DISPLAY_STATUS_STANDARD_LINE1_X      10
+#define DISPLAY_STATUS_STANDARD_LINE1_Y      38
+#define DISPLAY_STATUS_STANDARD_LINE1_FONT   24
+#define DISPLAY_STATUS_STANDARD_LINE1_WIDTH  216
+#define DISPLAY_STATUS_STANDARD_LINE2_X      10
+#define DISPLAY_STATUS_STANDARD_LINE2_Y      82
+#define DISPLAY_STATUS_STANDARD_LINE2_FONT   16
+#define DISPLAY_STATUS_STANDARD_LINE2_WIDTH  216
+
+#define DISPLAY_STATUS_DASHBOARD_TITLE_X      10
+#define DISPLAY_STATUS_DASHBOARD_TITLE_Y      38
+#define DISPLAY_STATUS_DASHBOARD_TITLE_FONT   24
+#define DISPLAY_STATUS_DASHBOARD_TITLE_WIDTH  216
+#define DISPLAY_STATUS_DASHBOARD_DETAIL_X     10
+#define DISPLAY_STATUS_DASHBOARD_DETAIL_FONT  16
+#define DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH 216
+#define DISPLAY_STATUS_DASHBOARD_DETAIL1_Y    92
+#define DISPLAY_STATUS_DASHBOARD_DETAIL2_Y    118
+#define DISPLAY_STATUS_DASHBOARD_DETAIL3_Y    144
+
+#define DISPLAY_STATUS_STARTUP_TITLE_X      10
+#define DISPLAY_STATUS_STARTUP_TITLE_Y      30
+#define DISPLAY_STATUS_STARTUP_TITLE_FONT   24
+#define DISPLAY_STATUS_STARTUP_TITLE_WIDTH  216
+#define DISPLAY_STATUS_STARTUP_LINE_X       10
+#define DISPLAY_STATUS_STARTUP_LINE_FONT    16
+#define DISPLAY_STATUS_STARTUP_LINE_WIDTH   220
+#define DISPLAY_STATUS_STARTUP_LINE1_Y      72
+#define DISPLAY_STATUS_STARTUP_LINE2_Y      98
+#define DISPLAY_STATUS_STARTUP_LINE3_Y      124
+#define DISPLAY_STATUS_STARTUP_LINE4_Y      150
+#define DISPLAY_STATUS_STARTUP_LINE5_Y      176
+
+#define DISPLAY_STATUS_FOOTER_X       10
+#define DISPLAY_STATUS_FOOTER_Y       220
+#define DISPLAY_STATUS_FOOTER_WIDTH   220
+#define DISPLAY_STATUS_FOOTER_FONT    12
+
+typedef enum
+{
+    DISPLAY_STATUS_LAYOUT_STANDARD = 0,
+    DISPLAY_STATUS_LAYOUT_DASHBOARD,
+    DISPLAY_STATUS_LAYOUT_STARTUP,
+} display_status_layout_t;
 
 typedef struct
 {
+    display_status_layout_t layout;
     char line1[DISPLAY_STATUS_LINE_LEN];
     char line2[DISPLAY_STATUS_LINE_LEN];
+    char line3[DISPLAY_STATUS_LINE_LEN];
+    char line4[DISPLAY_STATUS_LINE_LEN];
+    char line5[DISPLAY_STATUS_LINE_LEN];
+    char line6[DISPLAY_STATUS_LINE_LEN];
     char sysinfo[DISPLAY_STATUS_SYSINFO_LEN];
 } display_status_state_t;
 
@@ -32,63 +84,181 @@ static bool s_lcd_ready = false;
 static bool s_lcd_init_attempted = false;
 static bool s_sysinfo_task_started = false;
 static i2c_obj_t s_i2c_master;
+static uint8_t *s_screen_buffer = NULL;
+static size_t s_screen_buffer_size = 0;
 static display_status_state_t s_display_state = {0};
+static display_status_state_t s_drawn_state = {0};
+static bool s_raw_frame_active = false;
+static bool s_text_updates_suspended = false;
+static bool s_force_direct_render = false;
+
+extern const unsigned char asc2_1206[95][12];
+extern const unsigned char asc2_1608[95][16];
+extern const unsigned char asc2_2412[95][48];
+extern const unsigned char asc2_3216[95][128];
 
 static const char *display_status_translate_exact(const char *text)
 {
     if (text == NULL)
     {
-        return "";
+        return NULL;
     }
 
-    if (strcmp(text, "系统启动中") == 0)
-        return "System Boot";
-    if (strcmp(text, "正在初始化WiFi模块") == 0)
-        return "Init WiFi";
-    if (strcmp(text, "正在读取配置") == 0)
-        return "Load Config";
-    if (strcmp(text, "请稍候") == 0)
-        return "Please wait";
-    if (strcmp(text, "未找到WiFi配置") == 0)
-        return "No WiFi Config";
-    if (strcmp(text, "准备进入配网模式") == 0)
-        return "Start AP Setup";
-    if (strcmp(text, "正在连接WiFi") == 0)
-        return "Connecting";
-    if (strcmp(text, "WiFi已连接") == 0)
-        return "WiFi Connected";
-    if (strcmp(text, "获取IP成功") == 0)
-        return "IP Ready";
-    if (strcmp(text, "WiFi连接失败") == 0)
-        return "WiFi Failed";
-    if (strcmp(text, "进入配网模式") == 0)
-        return "AP Provision";
-    if (strcmp(text, "配网网页已启动") == 0)
-        return "Portal Ready";
-    if (strcmp(text, "请连接热点后访问 192.168.4.1") == 0)
-        return "Open 192.168.4.1";
-    if (strcmp(text, "收到新的WiFi配置") == 0)
-        return "New WiFi";
-    if (strcmp(text, "配网成功，正在重连") == 0)
-        return "Saved, Retry";
-    if (strcmp(text, "NVS读取失败") == 0)
-        return "NVS Load Fail";
-    if (strcmp(text, "NVS保存失败") == 0)
-        return "NVS Save Fail";
-    if (strcmp(text, "请重新提交配网信息") == 0)
-        return "Submit again";
-    if (strcmp(text, "配置已清除，重启中") == 0)
-        return "Config Cleared";
-    if (strcmp(text, "请稍候...") == 0)
-        return "Restarting";
-    if (strcmp(text, "清除 WiFi 配置失败") == 0)
-        return "Clear Fail";
-    if (strcmp(text, "正在获取IP") == 0)
-        return "Getting IP";
-    if (strcmp(text, "按键事件") == 0)
-        return "Key Event";
+    if (strcmp(text, "?????") == 0) return "Booting";
+    if (strcmp(text, "???") == 0) return "Please wait";
+    if (strcmp(text, "???...") == 0) return "Please wait";
+    if (strcmp(text, "??????") == 0) return "Load Config";
+    if (strcmp(text, "?????????") == 0) return "Reset WiFi";
+    if (strcmp(text, "?? WiFi ????") == 0) return "Reset failed";
+    if (strcmp(text, "NVS????") == 0) return "NVS Error";
 
     return NULL;
+}
+
+static const char *display_status_detail_translation(const char *detail)
+{
+    if (detail == NULL || detail[0] == '\0')
+    {
+        return NULL;
+    }
+
+    if (strcmp(detail, "?????") == 0) return "Waiting";
+    if (strcmp(detail, "?????") == 0) return "Init...";
+    if (strcmp(detail, "?????") == 0) return "On-Demand";
+    if (strcmp(detail, "??????") == 0) return "Load Config";
+    if (strcmp(detail, "????????IP") == 0) return "Getting IP";
+    if (strcmp(detail, "????????") == 0) return "Conn Fail";
+    if (strcmp(detail, "????????") == 0) return "Retry Conn";
+    if (strcmp(detail, "?????????2.4G") == 0) return "No AP 2.4G";
+    if (strcmp(detail, "???") == 0) return "Syncing";
+    if (strcmp(detail, "????") == 0) return "Synced";
+    if (strcmp(detail, "????") == 0) return "Sync Fail";
+    if (strcmp(detail, "?? ????") == 0) return "Upload Err";
+    if (strcmp(detail, "ready") == 0) return "Ready";
+
+    return NULL;
+}
+
+static bool display_status_format_module_line(const char *prefix,
+                                              const char *detail,
+                                              char *out,
+                                              size_t out_len)
+{
+    const char *translated = NULL;
+
+    if (prefix == NULL || out == NULL || out_len == 0)
+    {
+        return false;
+    }
+
+    if (detail == NULL)
+    {
+        snprintf(out, out_len, "%s", prefix);
+        return true;
+    }
+
+    while (*detail == ' ')
+    {
+        detail++;
+    }
+
+    translated = display_status_detail_translation(detail);
+    if (translated != NULL)
+    {
+        snprintf(out, out_len, "%s: %s", prefix, translated);
+        return true;
+    }
+
+    if (strncmp(detail, "????WiFi ", strlen("????WiFi ")) == 0)
+    {
+        snprintf(out, out_len, "%s: Join %s", prefix, detail + strlen("????WiFi "));
+        return true;
+    }
+
+    if (strncmp(detail, "???IP ", strlen("???IP ")) == 0)
+    {
+        snprintf(out, out_len, "%s: IP %s", prefix, detail + strlen("???IP "));
+        return true;
+    }
+
+    if (strstr(detail, "JPEG QVGA") != NULL)
+    {
+        snprintf(out, out_len, "%s: JPEG QVGA", prefix);
+        return true;
+    }
+
+    if (strstr(detail, "ready") != NULL)
+    {
+        snprintf(out, out_len, "%s: Ready", prefix);
+        return true;
+    }
+
+    if (strstr(detail, "Manual") != NULL || strstr(detail, "Auto") != NULL || strstr(detail, "Face Detect") != NULL)
+    {
+        snprintf(out, out_len, "%s: %s", prefix, detail);
+        return true;
+    }
+
+    snprintf(out, out_len, "%s", prefix);
+    return true;
+}
+
+static bool display_status_translate_module_line(const char *text, char *out, size_t out_len)
+{
+    const char *detail = NULL;
+    const char *sep = NULL;
+
+    if (text == NULL || out == NULL || out_len == 0)
+    {
+        return false;
+    }
+
+    if (strncmp(text, "WiFi: ", 6) == 0 ||
+        strncmp(text, "Cam: ", 5) == 0 ||
+        strncmp(text, "Time: ", 6) == 0 ||
+        strncmp(text, "Flow: ", 6) == 0 ||
+        strncmp(text, "Trig: ", 6) == 0 ||
+        strcmp(text, "Booting") == 0)
+    {
+        return false;
+    }
+
+    sep = strchr(text, ':');
+    if (sep == NULL)
+    {
+        sep = strstr(text, "?");
+    }
+    if (sep != NULL)
+    {
+        detail = sep + ((*sep == ':') ? 1 : (int)strlen("?"));
+    }
+
+    if (strncmp(text, "WiFi??", strlen("WiFi??")) == 0)
+    {
+        return display_status_format_module_line("WiFi", detail, out, out_len);
+    }
+
+    if (strncmp(text, "Camera??", strlen("Camera??")) == 0)
+    {
+        return display_status_format_module_line("Cam", detail, out, out_len);
+    }
+
+    if (strncmp(text, "????", strlen("????")) == 0)
+    {
+        return display_status_format_module_line("Time", detail, out, out_len);
+    }
+
+    if (strncmp(text, "????", strlen("????")) == 0)
+    {
+        return display_status_format_module_line("Flow", detail, out, out_len);
+    }
+
+    if (strncmp(text, "????", strlen("????")) == 0)
+    {
+        return display_status_format_module_line("Trig", detail, out, out_len);
+    }
+
+    return false;
 }
 
 static void display_status_ascii_fallback(const char *text, char *out, size_t out_len)
@@ -108,21 +278,14 @@ static void display_status_ascii_fallback(const char *text, char *out, size_t ou
         return;
     }
 
+    if (display_status_translate_module_line(text, out, out_len))
+    {
+        return;
+    }
+
     if (text == NULL)
     {
         out[0] = '\0';
-        return;
-    }
-
-    if (strncmp(text, "热点: ", strlen("热点: ")) == 0)
-    {
-        snprintf(out, out_len, "AP: %s", text + strlen("热点: "));
-        return;
-    }
-
-    if (strncmp(text, "重试 ", strlen("重试 ")) == 0)
-    {
-        snprintf(out, out_len, "Retry %s", text + strlen("重试 "));
         return;
     }
 
@@ -133,22 +296,18 @@ static void display_status_ascii_fallback(const char *text, char *out, size_t ou
         {
             char key_name[8] = {0};
             size_t key_len = (size_t)(space - text);
-
             if (key_len >= sizeof(key_name))
             {
                 key_len = sizeof(key_name) - 1;
             }
-
             memcpy(key_name, text, key_len);
             key_name[key_len] = '\0';
-
-            if (strstr(space + 1, "点按") != NULL)
+            if (strstr(space + 1, "Click") != NULL)
             {
                 snprintf(out, out_len, "%s Click", key_name);
                 return;
             }
-
-            if (strstr(space + 1, "长按") != NULL)
+            if (strstr(space + 1, "Hold") != NULL)
             {
                 snprintf(out, out_len, "%s Hold", key_name);
                 return;
@@ -182,63 +341,472 @@ static void display_status_ascii_fallback(const char *text, char *out, size_t ou
 
     out[out_index] = '\0';
 }
-
-static void display_status_draw_topbar_locked(void)
+static bool display_status_ensure_screen_buffer_locked(void)
 {
-    char sysinfo_ascii[DISPLAY_STATUS_SYSINFO_LEN] = {0};
-
-    if (!s_lcd_ready || !APP_CONFIG_LCD_SHOW_SYSINFO)
-    {
-        return;
-    }
-
-    display_status_ascii_fallback(s_display_state.sysinfo, sysinfo_ascii, sizeof(sysinfo_ascii));
-    lcd_fill(0, 0, lcd_self.width - 1, DISPLAY_STATUS_TOPBAR_HEIGHT - 1, LGRAY);
-    lcd_draw_hline(0, DISPLAY_STATUS_TOPBAR_HEIGHT, lcd_self.width, GRAY);
-    lcd_show_string(4, 4, DISPLAY_STATUS_LCD_WIDTH - 8, 12, 12, sysinfo_ascii, BLACK);
-}
-
-static void display_status_draw_body_locked(void)
-{
-    char lcd_line1[32] = {0};
-    char lcd_line2[32] = {0};
-    uint16_t body_start_y = APP_CONFIG_LCD_SHOW_SYSINFO ? (DISPLAY_STATUS_TOPBAR_HEIGHT + 1) : 0;
-    uint16_t line1_y = APP_CONFIG_LCD_SHOW_SYSINFO ? 38 : 30;
-    uint16_t line2_y = APP_CONFIG_LCD_SHOW_SYSINFO ? 82 : 70;
+    size_t required_size;
 
     if (!s_lcd_ready)
     {
-        return;
+        return false;
     }
 
-    display_status_ascii_fallback(s_display_state.line1, lcd_line1, sizeof(lcd_line1));
-    display_status_ascii_fallback(s_display_state.line2, lcd_line2, sizeof(lcd_line2));
+    required_size = (size_t)lcd_self.width * lcd_self.height * 2U;
+    if (s_screen_buffer != NULL && s_screen_buffer_size == required_size)
+    {
+        return true;
+    }
 
-    lcd_fill(0, body_start_y, lcd_self.width - 1, lcd_self.height - 1, WHITE);
-    lcd_show_string(10, line1_y, 220, 24, 24, lcd_line1, RED);
-    lcd_show_string(10, line2_y, 220, 16, 16, lcd_line2, BLUE);
-    lcd_show_string(10, 220, 220, 12, 12, "ClockIn", BLACK);
+    if (s_screen_buffer != NULL)
+    {
+        heap_caps_free(s_screen_buffer);
+        s_screen_buffer = NULL;
+        s_screen_buffer_size = 0;
+    }
+
+    s_screen_buffer = (uint8_t *)heap_caps_malloc(required_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_screen_buffer == NULL)
+    {
+        s_screen_buffer = (uint8_t *)heap_caps_malloc(required_size, MALLOC_CAP_8BIT);
+    }
+
+    if (s_screen_buffer == NULL)
+    {
+        ESP_LOGW(TAG, "display screen buffer alloc failed");
+        return false;
+    }
+
+    s_screen_buffer_size = required_size;
+    return true;
 }
 
-static void display_status_draw_lcd_locked(bool full_redraw)
+static void display_status_buffer_fill(uint8_t *buffer, size_t buffer_size, uint16_t color)
 {
-    if (!s_lcd_ready)
+    size_t i;
+    uint8_t hi = (uint8_t)(color >> 8);
+    uint8_t lo = (uint8_t)(color & 0xFF);
+
+    for (i = 0; i + 1 < buffer_size; i += 2)
+    {
+        buffer[i] = hi;
+        buffer[i + 1] = lo;
+    }
+}
+
+static void display_status_buffer_set_pixel(uint8_t *buffer, uint16_t width, uint16_t x, uint16_t y, uint16_t color)
+{
+    size_t index = ((size_t)y * width + x) * 2U;
+    buffer[index] = (uint8_t)(color >> 8);
+    buffer[index + 1] = (uint8_t)(color & 0xFF);
+}
+
+static void display_status_buffer_fill_rect(uint8_t *buffer,
+                                            uint16_t width,
+                                            uint16_t x0,
+                                            uint16_t y0,
+                                            uint16_t x1,
+                                            uint16_t y1,
+                                            uint16_t color)
+{
+    uint16_t x;
+    uint16_t y;
+
+    for (y = y0; y <= y1; y++)
+    {
+        for (x = x0; x <= x1; x++)
+        {
+            display_status_buffer_set_pixel(buffer, width, x, y, color);
+        }
+    }
+}
+
+static void display_status_buffer_draw_hline(uint8_t *buffer, uint16_t width, uint16_t x, uint16_t y, uint16_t line_width, uint16_t color)
+{
+    uint16_t px;
+    for (px = x; px < (uint16_t)(x + line_width); px++)
+    {
+        display_status_buffer_set_pixel(buffer, width, px, y, color);
+    }
+}
+
+static void display_status_buffer_draw_char(uint8_t *buffer,
+                                            uint16_t width,
+                                            uint16_t height,
+                                            uint16_t x,
+                                            uint16_t y,
+                                            uint8_t chr,
+                                            uint8_t size,
+                                            uint16_t color,
+                                            uint16_t bg_color)
+{
+    const uint8_t *font = NULL;
+    uint16_t char_width = size / 2U;
+    uint16_t char_height = size;
+    uint16_t pixel_index = 0;
+    uint8_t temp = 0;
+    uint8_t sta = 0;
+    uint16_t t = 0;
+    uint16_t csize = 0;
+
+    if (chr < ' ' || chr > '~')
+    {
+        chr = ' ';
+    }
+
+    if (x + char_width > width || y + char_height > height)
     {
         return;
     }
 
-    if (full_redraw)
+    chr = (uint8_t)(chr - ' ');
+
+    switch (size)
     {
-        lcd_clear(WHITE);
-        display_status_draw_topbar_locked();
-        display_status_draw_body_locked();
+        case 12:
+            font = asc2_1206[chr];
+            csize = 12;
+            sta = 6;
+            break;
+        case 16:
+            font = asc2_1608[chr];
+            csize = 16;
+            sta = 8;
+            break;
+        case 24:
+            font = asc2_2412[chr];
+            csize = 48;
+            break;
+        case 32:
+            font = asc2_3216[chr];
+            csize = 128;
+            sta = 8;
+            break;
+        default:
+            return;
+    }
+
+    if (size != 24)
+    {
+        for (t = 0; t < csize; t++)
+        {
+            uint8_t bit;
+            temp = font[t];
+            for (bit = 0; bit < sta; bit++)
+            {
+                uint16_t px = x + (pixel_index % char_width);
+                uint16_t py = y + (pixel_index / char_width);
+                uint16_t draw_color = (temp & 0x80U) ? color : bg_color;
+                display_status_buffer_set_pixel(buffer, width, px, py, draw_color);
+                temp <<= 1;
+                pixel_index++;
+            }
+        }
     }
     else
     {
-        display_status_draw_topbar_locked();
+        for (t = 0; t < csize; t++)
+        {
+            uint8_t bit_count = (t % 2U == 0U) ? 8U : 4U;
+            uint8_t bit;
+            temp = font[t];
+            for (bit = 0; bit < bit_count; bit++)
+            {
+                uint16_t px = x + (pixel_index % char_width);
+                uint16_t py = y + (pixel_index / char_width);
+                uint16_t draw_color = (temp & 0x80U) ? color : bg_color;
+                display_status_buffer_set_pixel(buffer, width, px, py, draw_color);
+                temp <<= 1;
+                pixel_index++;
+            }
+        }
     }
 }
 
+static void display_status_buffer_draw_string(uint8_t *buffer,
+                                              uint16_t width,
+                                              uint16_t height,
+                                              uint16_t x,
+                                              uint16_t y,
+                                              uint16_t area_width,
+                                              uint16_t area_height,
+                                              uint8_t size,
+                                              const char *text,
+                                              uint16_t color,
+                                              uint16_t bg_color)
+{
+    uint16_t start_x = x;
+    uint16_t cursor_x = x;
+    uint16_t cursor_y = y;
+    uint16_t char_width = size / 2U;
+
+    if (text == NULL)
+    {
+        return;
+    }
+
+    while (*text >= ' ' && *text <= '~')
+    {
+        if (cursor_x + char_width > start_x + area_width)
+        {
+            cursor_x = start_x;
+            cursor_y += size;
+        }
+
+        if (cursor_y + size > y + area_height)
+        {
+            break;
+        }
+
+        display_status_buffer_draw_char(buffer, width, height, cursor_x, cursor_y, (uint8_t)*text, size, color, bg_color);
+        cursor_x += char_width;
+        text++;
+    }
+}
+
+static void display_status_flush_screen_buffer_locked(void)
+{
+    size_t offset = 0;
+
+    lcd_set_window(0, 0, lcd_self.width - 1, lcd_self.height - 1);
+    while (offset < s_screen_buffer_size)
+    {
+        size_t chunk = s_screen_buffer_size - offset;
+        if (chunk > LCD_BUF_SIZE)
+        {
+            chunk = LCD_BUF_SIZE;
+        }
+        lcd_write_data(s_screen_buffer + offset, (int)chunk);
+        offset += chunk;
+    }
+}
+
+static void display_status_pad_ascii(const char *src, char *dst, size_t dst_len)
+{
+    size_t copy_len;
+
+    if (dst == NULL || dst_len == 0)
+    {
+        return;
+    }
+
+    memset(dst, ' ', dst_len - 1);
+    dst[dst_len - 1] = '\0';
+
+    if (src == NULL)
+    {
+        return;
+    }
+
+    copy_len = strnlen(src, dst_len - 1);
+    memcpy(dst, src, copy_len);
+}
+
+static bool display_status_body_equals_locked(display_status_layout_t layout,
+                                              const char *line1,
+                                              const char *line2,
+                                              const char *line3,
+                                              const char *line4,
+                                              const char *line5,
+                                              const char *line6)
+{
+    return s_display_state.layout == layout &&
+           strcmp(s_display_state.line1, line1) == 0 &&
+           strcmp(s_display_state.line2, line2) == 0 &&
+           strcmp(s_display_state.line3, line3) == 0 &&
+           strcmp(s_display_state.line4, line4) == 0 &&
+           strcmp(s_display_state.line5, line5) == 0 &&
+           strcmp(s_display_state.line6, line6) == 0;
+}
+
+static void display_status_invalidate_drawn_locked(void)
+{
+    memset(&s_drawn_state, 0, sizeof(s_drawn_state));
+    s_drawn_state.layout = (display_status_layout_t)0xFF;
+}
+
+static bool display_status_state_equals_locked(void)
+{
+    return s_drawn_state.layout == s_display_state.layout &&
+           strcmp(s_drawn_state.line1, s_display_state.line1) == 0 &&
+           strcmp(s_drawn_state.line2, s_display_state.line2) == 0 &&
+           strcmp(s_drawn_state.line3, s_display_state.line3) == 0 &&
+           strcmp(s_drawn_state.line4, s_display_state.line4) == 0 &&
+           strcmp(s_drawn_state.line5, s_display_state.line5) == 0 &&
+           strcmp(s_drawn_state.line6, s_display_state.line6) == 0 &&
+           strcmp(s_drawn_state.sysinfo, s_display_state.sysinfo) == 0;
+}
+static void display_status_render_to_buffer_locked(void)
+{
+    char ascii1[48] = {0};
+    char ascii2[48] = {0};
+    char ascii3[48] = {0};
+    char ascii4[48] = {0};
+    char ascii5[48] = {0};
+    char ascii6[48] = {0};
+    char padded[64] = {0};
+
+    display_status_buffer_fill(s_screen_buffer, s_screen_buffer_size, WHITE);
+
+    if (APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        char sysinfo_ascii[DISPLAY_STATUS_SYSINFO_LEN] = {0};
+        display_status_ascii_fallback(s_display_state.sysinfo, sysinfo_ascii, sizeof(sysinfo_ascii));
+        display_status_buffer_fill_rect(s_screen_buffer,
+                                        lcd_self.width,
+                                        0,
+                                        0,
+                                        lcd_self.width - 1,
+                                        DISPLAY_STATUS_TOPBAR_HEIGHT - 1,
+                                        LGRAY);
+        display_status_buffer_draw_hline(s_screen_buffer,
+                                         lcd_self.width,
+                                         0,
+                                         DISPLAY_STATUS_TOPBAR_HEIGHT,
+                                         lcd_self.width,
+                                         GRAY);
+        display_status_buffer_draw_string(s_screen_buffer,
+                                          lcd_self.width,
+                                          lcd_self.height,
+                                          4,
+                                          4,
+                                          DISPLAY_STATUS_LCD_WIDTH - 8,
+                                          12,
+                                          12,
+                                          sysinfo_ascii,
+                                          BLACK,
+                                          LGRAY);
+    }
+
+    display_status_ascii_fallback(s_display_state.line1, ascii1, sizeof(ascii1));
+    display_status_ascii_fallback(s_display_state.line2, ascii2, sizeof(ascii2));
+    display_status_ascii_fallback(s_display_state.line3, ascii3, sizeof(ascii3));
+    display_status_ascii_fallback(s_display_state.line4, ascii4, sizeof(ascii4));
+    display_status_ascii_fallback(s_display_state.line5, ascii5, sizeof(ascii5));
+    display_status_ascii_fallback(s_display_state.line6, ascii6, sizeof(ascii6));
+
+    switch (s_display_state.layout)
+    {
+        case DISPLAY_STATUS_LAYOUT_DASHBOARD:
+            display_status_pad_ascii(ascii1, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_DASHBOARD_TITLE_X, DISPLAY_STATUS_DASHBOARD_TITLE_Y, DISPLAY_STATUS_DASHBOARD_TITLE_WIDTH, DISPLAY_STATUS_DASHBOARD_TITLE_FONT, DISPLAY_STATUS_DASHBOARD_TITLE_FONT, padded, RED, WHITE);
+            display_status_pad_ascii(ascii2, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL1_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii3, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL2_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii4, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL3_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, padded, BLUE, WHITE);
+            break;
+
+        case DISPLAY_STATUS_LAYOUT_STARTUP:
+            display_status_pad_ascii(ascii1, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_TITLE_X, DISPLAY_STATUS_STARTUP_TITLE_Y, DISPLAY_STATUS_STARTUP_TITLE_WIDTH, DISPLAY_STATUS_STARTUP_TITLE_FONT, DISPLAY_STATUS_STARTUP_TITLE_FONT, padded, RED, WHITE);
+            display_status_pad_ascii(ascii2, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE1_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii3, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE2_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii4, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE3_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii5, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE4_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, padded, BLUE, WHITE);
+            display_status_pad_ascii(ascii6, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE5_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, padded, BLUE, WHITE);
+            break;
+
+        case DISPLAY_STATUS_LAYOUT_STANDARD:
+        default:
+            display_status_pad_ascii(ascii1, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STANDARD_LINE1_X, DISPLAY_STATUS_STANDARD_LINE1_Y, DISPLAY_STATUS_STANDARD_LINE1_WIDTH, DISPLAY_STATUS_STANDARD_LINE1_FONT, DISPLAY_STATUS_STANDARD_LINE1_FONT, padded, RED, WHITE);
+            display_status_pad_ascii(ascii2, padded, sizeof(padded));
+            display_status_buffer_draw_string(s_screen_buffer, lcd_self.width, lcd_self.height, DISPLAY_STATUS_STANDARD_LINE2_X, DISPLAY_STATUS_STANDARD_LINE2_Y, DISPLAY_STATUS_STANDARD_LINE2_WIDTH, DISPLAY_STATUS_STANDARD_LINE2_FONT, DISPLAY_STATUS_STANDARD_LINE2_FONT, padded, BLUE, WHITE);
+            break;
+    }
+
+    display_status_buffer_draw_string(s_screen_buffer,
+                                      lcd_self.width,
+                                      lcd_self.height,
+                                      DISPLAY_STATUS_FOOTER_X,
+                                      DISPLAY_STATUS_FOOTER_Y,
+                                      DISPLAY_STATUS_FOOTER_WIDTH,
+                                      DISPLAY_STATUS_FOOTER_FONT,
+                                      DISPLAY_STATUS_FOOTER_FONT,
+                                      DISPLAY_STATUS_FOOTER_TEXT,
+                                      BLACK,
+                                      WHITE);
+}
+
+static void display_status_render_direct_locked(void)
+{
+    char ascii1[48] = {0};
+    char ascii2[48] = {0};
+    char ascii3[48] = {0};
+    char ascii4[48] = {0};
+    char ascii5[48] = {0};
+    char ascii6[48] = {0};
+    char sysinfo_ascii[DISPLAY_STATUS_SYSINFO_LEN] = {0};
+
+    lcd_clear(WHITE);
+
+    if (APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        display_status_ascii_fallback(s_display_state.sysinfo, sysinfo_ascii, sizeof(sysinfo_ascii));
+        lcd_fill(0, 0, lcd_self.width - 1, DISPLAY_STATUS_TOPBAR_HEIGHT - 1, LGRAY);
+        lcd_draw_hline(0, DISPLAY_STATUS_TOPBAR_HEIGHT, lcd_self.width, GRAY);
+        lcd_show_string(4, 4, DISPLAY_STATUS_LCD_WIDTH - 8, 12, 12, sysinfo_ascii, BLACK);
+    }
+
+    display_status_ascii_fallback(s_display_state.line1, ascii1, sizeof(ascii1));
+    display_status_ascii_fallback(s_display_state.line2, ascii2, sizeof(ascii2));
+    display_status_ascii_fallback(s_display_state.line3, ascii3, sizeof(ascii3));
+    display_status_ascii_fallback(s_display_state.line4, ascii4, sizeof(ascii4));
+    display_status_ascii_fallback(s_display_state.line5, ascii5, sizeof(ascii5));
+    display_status_ascii_fallback(s_display_state.line6, ascii6, sizeof(ascii6));
+
+    switch (s_display_state.layout)
+    {
+        case DISPLAY_STATUS_LAYOUT_DASHBOARD:
+            lcd_show_string(DISPLAY_STATUS_DASHBOARD_TITLE_X, DISPLAY_STATUS_DASHBOARD_TITLE_Y, DISPLAY_STATUS_DASHBOARD_TITLE_WIDTH, DISPLAY_STATUS_DASHBOARD_TITLE_FONT, DISPLAY_STATUS_DASHBOARD_TITLE_FONT, ascii1, RED);
+            lcd_show_string(DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL1_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, ascii2, BLUE);
+            lcd_show_string(DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL2_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, ascii3, BLUE);
+            lcd_show_string(DISPLAY_STATUS_DASHBOARD_DETAIL_X, DISPLAY_STATUS_DASHBOARD_DETAIL3_Y, DISPLAY_STATUS_DASHBOARD_DETAIL_WIDTH, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, DISPLAY_STATUS_DASHBOARD_DETAIL_FONT, ascii4, BLUE);
+            break;
+
+        case DISPLAY_STATUS_LAYOUT_STARTUP:
+            lcd_show_string(DISPLAY_STATUS_STARTUP_TITLE_X, DISPLAY_STATUS_STARTUP_TITLE_Y, DISPLAY_STATUS_STARTUP_TITLE_WIDTH, DISPLAY_STATUS_STARTUP_TITLE_FONT, DISPLAY_STATUS_STARTUP_TITLE_FONT, ascii1, RED);
+            lcd_show_string(DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE1_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, ascii2, BLUE);
+            lcd_show_string(DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE2_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, ascii3, BLUE);
+            lcd_show_string(DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE3_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, ascii4, BLUE);
+            lcd_show_string(DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE4_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, ascii5, BLUE);
+            lcd_show_string(DISPLAY_STATUS_STARTUP_LINE_X, DISPLAY_STATUS_STARTUP_LINE5_Y, DISPLAY_STATUS_STARTUP_LINE_WIDTH, DISPLAY_STATUS_STARTUP_LINE_FONT, DISPLAY_STATUS_STARTUP_LINE_FONT, ascii6, BLUE);
+            break;
+
+        case DISPLAY_STATUS_LAYOUT_STANDARD:
+        default:
+            lcd_show_string(DISPLAY_STATUS_STANDARD_LINE1_X, DISPLAY_STATUS_STANDARD_LINE1_Y, DISPLAY_STATUS_STANDARD_LINE1_WIDTH, DISPLAY_STATUS_STANDARD_LINE1_FONT, DISPLAY_STATUS_STANDARD_LINE1_FONT, ascii1, RED);
+            lcd_show_string(DISPLAY_STATUS_STANDARD_LINE2_X, DISPLAY_STATUS_STANDARD_LINE2_Y, DISPLAY_STATUS_STANDARD_LINE2_WIDTH, DISPLAY_STATUS_STANDARD_LINE2_FONT, DISPLAY_STATUS_STANDARD_LINE2_FONT, ascii2, BLUE);
+            break;
+    }
+
+    lcd_show_string(DISPLAY_STATUS_FOOTER_X, DISPLAY_STATUS_FOOTER_Y, DISPLAY_STATUS_FOOTER_WIDTH, DISPLAY_STATUS_FOOTER_FONT, DISPLAY_STATUS_FOOTER_FONT, DISPLAY_STATUS_FOOTER_TEXT, BLACK);
+}
+
+static void display_status_render_locked(void)
+{
+    if (!s_lcd_ready || s_raw_frame_active || s_text_updates_suspended || display_status_state_equals_locked())
+    {
+        return;
+    }
+
+    if (!s_force_direct_render && display_status_ensure_screen_buffer_locked())
+    {
+        display_status_render_to_buffer_locked();
+        display_status_flush_screen_buffer_locked();
+    }
+    else
+    {
+        display_status_render_direct_locked();
+    }
+
+    s_drawn_state = s_display_state;
+}
 static void display_status_update_sysinfo_locked(void)
 {
     unsigned int cpu_usage = 0;
@@ -286,13 +854,13 @@ static void display_status_update_sysinfo_locked(void)
     snprintf(s_display_state.sysinfo,
              sizeof(s_display_state.sysinfo),
              "CPU:%02u%% R:%u/%uKB P:%u.%u/%u.%uMB",
-             (unsigned int)cpu_usage,
-             (unsigned int)used_ram_kb,
-             (unsigned int)total_ram_kb,
-             (unsigned int)(used_psram_mb_x10 / 10U),
-             (unsigned int)(used_psram_mb_x10 % 10U),
-             (unsigned int)(total_psram_mb_x10 / 10U),
-             (unsigned int)(total_psram_mb_x10 % 10U));
+             cpu_usage,
+             used_ram_kb,
+             total_ram_kb,
+             used_psram_mb_x10 / 10U,
+             used_psram_mb_x10 % 10U,
+             total_psram_mb_x10 / 10U,
+             total_psram_mb_x10 % 10U);
 }
 
 static void display_status_monitor_task(void *arg)
@@ -304,7 +872,7 @@ static void display_status_monitor_task(void *arg)
         if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
         {
             display_status_update_sysinfo_locked();
-            display_status_draw_lcd_locked(false);
+            display_status_render_locked();
             xSemaphoreGive(s_display_mutex);
         }
 
@@ -333,7 +901,7 @@ esp_err_t display_status_init(void)
         xl9555_init(s_i2c_master);
         lcd_init();
         s_lcd_ready = true;
-        ESP_LOGI(TAG, "LCD 显示初始化完成");
+        ESP_LOGI(TAG, "LCD display init complete");
     }
 
     if (APP_CONFIG_LCD_SHOW_SYSINFO)
@@ -348,7 +916,7 @@ esp_err_t display_status_init(void)
             }
             else
             {
-                ESP_LOGW(TAG, "系统信息刷新任务创建失败");
+                ESP_LOGW(TAG, "display sysinfo task create failed");
             }
         }
     }
@@ -356,33 +924,75 @@ esp_err_t display_status_init(void)
     return ESP_OK;
 }
 
+static void display_status_apply_locked(display_status_layout_t layout,
+                                        const char *line1,
+                                        const char *line2,
+                                        const char *line3,
+                                        const char *line4,
+                                        const char *line5,
+                                        const char *line6,
+                                        bool print_all)
+{
+    if (s_raw_frame_active)
+    {
+        s_raw_frame_active = false;
+        display_status_invalidate_drawn_locked();
+    }
+
+    bool body_changed = !display_status_body_equals_locked(layout,
+                                                           line1 != NULL ? line1 : "",
+                                                           line2 != NULL ? line2 : "",
+                                                           line3 != NULL ? line3 : "",
+                                                           line4 != NULL ? line4 : "",
+                                                           line5 != NULL ? line5 : "",
+                                                           line6 != NULL ? line6 : "");
+
+    s_display_state.layout = layout;
+    strlcpy(s_display_state.line1, line1 != NULL ? line1 : "", sizeof(s_display_state.line1));
+    strlcpy(s_display_state.line2, line2 != NULL ? line2 : "", sizeof(s_display_state.line2));
+    strlcpy(s_display_state.line3, line3 != NULL ? line3 : "", sizeof(s_display_state.line3));
+    strlcpy(s_display_state.line4, line4 != NULL ? line4 : "", sizeof(s_display_state.line4));
+    strlcpy(s_display_state.line5, line5 != NULL ? line5 : "", sizeof(s_display_state.line5));
+    strlcpy(s_display_state.line6, line6 != NULL ? line6 : "", sizeof(s_display_state.line6));
+
+    if (body_changed)
+    {
+        if (print_all)
+        {
+            ESP_LOGI(TAG, "%s | %s | %s | %s | %s | %s", s_display_state.line1, s_display_state.line2, s_display_state.line3, s_display_state.line4, s_display_state.line5, s_display_state.line6);
+            printf("\r\n====================\r\n%s\r\n%s\r\n%s\r\n%s\r\n%s\r\n%s\r\n====================\r\n",
+                   s_display_state.line1,
+                   s_display_state.line2,
+                   s_display_state.line3,
+                   s_display_state.line4,
+                   s_display_state.line5,
+                   s_display_state.line6);
+        }
+        else
+        {
+            ESP_LOGI(TAG, "%s | %s", s_display_state.line1, s_display_state.line2);
+            printf("\r\n====================\r\n%s\r\n%s\r\n====================\r\n", s_display_state.line1, s_display_state.line2);
+        }
+    }
+
+    if (APP_CONFIG_LCD_SHOW_SYSINFO)
+    {
+        display_status_update_sysinfo_locked();
+    }
+    display_status_render_locked();
+}
+
 void display_status_show(const char *line1, const char *line2)
 {
-    const char *safe_line1 = (line1 != NULL) ? line1 : "";
-    const char *safe_line2 = (line2 != NULL) ? line2 : "";
-
-    if (s_display_mutex == NULL)
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
     {
-        if (display_status_init() != ESP_OK)
-        {
-            ESP_LOGE(TAG, "显示模块初始化失败");
-            return;
-        }
+        ESP_LOGE(TAG, "display module init failed");
+        return;
     }
 
     if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
     {
-        strlcpy(s_display_state.line1, safe_line1, sizeof(s_display_state.line1));
-        strlcpy(s_display_state.line2, safe_line2, sizeof(s_display_state.line2));
-
-        ESP_LOGI(TAG, "%s | %s", safe_line1, safe_line2);
-        printf("\r\n====================\r\n%s\r\n%s\r\n====================\r\n", safe_line1, safe_line2);
-
-        if (APP_CONFIG_LCD_SHOW_SYSINFO)
-        {
-            display_status_update_sysinfo_locked();
-        }
-        display_status_draw_lcd_locked(true);
+        display_status_apply_locked(DISPLAY_STATUS_LAYOUT_STANDARD, line1, line2, "", "", "", "", false);
         xSemaphoreGive(s_display_mutex);
     }
 }
@@ -401,6 +1011,152 @@ void display_status_showf(const char *line1, const char *format, ...)
     va_start(args, format);
     vsnprintf(line2, sizeof(line2), format, args);
     va_end(args);
-
     display_status_show(line1, line2);
+}
+
+void display_status_show_dashboard(const char *title, const char *detail1, const char *detail2, const char *detail3)
+{
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "display module init failed");
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        display_status_apply_locked(DISPLAY_STATUS_LAYOUT_DASHBOARD, title, detail1, detail2, detail3, "", "", true);
+        xSemaphoreGive(s_display_mutex);
+    }
+}
+
+void display_status_show_startup(const char *title,
+                                 const char *line1,
+                                 const char *line2,
+                                 const char *line3,
+                                 const char *line4,
+                                 const char *line5)
+{
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "display module init failed");
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        display_status_apply_locked(DISPLAY_STATUS_LAYOUT_STARTUP, title, line1, line2, line3, line4, line5, true);
+        xSemaphoreGive(s_display_mutex);
+    }
+}
+
+bool display_status_is_showing(const char *line1, const char *line2)
+{
+    bool is_showing = false;
+
+    if (s_display_mutex == NULL)
+    {
+        return false;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        is_showing = (s_display_state.layout == DISPLAY_STATUS_LAYOUT_STANDARD) &&
+                     (strcmp(s_display_state.line1, line1 != NULL ? line1 : "") == 0) &&
+                     (strcmp(s_display_state.line2, line2 != NULL ? line2 : "") == 0);
+        xSemaphoreGive(s_display_mutex);
+    }
+
+    return is_showing;
+}
+void display_status_show_rgb565_frame(const uint8_t *frame, size_t len)
+{
+    size_t required_size;
+
+    if (frame == NULL)
+    {
+        return;
+    }
+
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "display module init failed");
+        return;
+    }
+
+    if (!s_lcd_ready)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return;
+    }
+
+    required_size = (size_t)lcd_self.width * (size_t)lcd_self.height * 2U;
+    if (len < required_size)
+    {
+        xSemaphoreGive(s_display_mutex);
+        return;
+    }
+
+    if (!display_status_ensure_screen_buffer_locked())
+    {
+        xSemaphoreGive(s_display_mutex);
+        return;
+    }
+
+    memcpy(s_screen_buffer, frame, required_size);
+    s_raw_frame_active = true;
+    display_status_flush_screen_buffer_locked();
+    display_status_invalidate_drawn_locked();
+    xSemaphoreGive(s_display_mutex);
+}
+
+void display_status_set_text_updates_suspended(bool suspended)
+{
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        return;
+    }
+
+    if (s_display_mutex == NULL)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_text_updates_suspended = suspended;
+        if (!suspended)
+        {
+            display_status_invalidate_drawn_locked();
+            display_status_update_sysinfo_locked();
+            display_status_render_locked();
+        }
+        xSemaphoreGive(s_display_mutex);
+    }
+}
+
+void display_status_set_force_direct_render(bool enabled)
+{
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        return;
+    }
+
+    if (s_display_mutex == NULL)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_force_direct_render = enabled;
+        if (enabled)
+        {
+            display_status_invalidate_drawn_locked();
+        }
+        xSemaphoreGive(s_display_mutex);
+    }
 }

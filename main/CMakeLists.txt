@@ -11,6 +11,8 @@ idf_component_register(
         display_status
         key_manager
         nvs_flash
+        startup_status
         time_sync
+        trigger_manager
         ui_menu
         wifi_manager)
