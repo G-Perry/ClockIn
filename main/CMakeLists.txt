@@ -8,6 +8,7 @@ idf_component_register(
     REQUIRES
         BSP
         clockin_flow
+        device_sync
         display_status
         key_manager
         nvs_flash

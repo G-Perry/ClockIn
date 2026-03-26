@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "device_sync.h"
 #include "display_status.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -487,6 +488,7 @@ static void wifi_manager_event_handler(void *arg, esp_event_base_t event_base, i
         wifi_manager_startup_statusf("WiFi: IP %s", ip_only);
         startup_status_set_ready(STARTUP_STATUS_ITEM_WIFI, true);
         startup_status_try_finish();
+        (void)device_sync_notify_network_ready(ip_only);
     }
 }
 

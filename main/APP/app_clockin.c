@@ -1,6 +1,7 @@
 #include "app_clockin.h"
 
 #include "clockin_flow.h"
+#include "device_sync.h"
 #include "display_status.h"
 #include "esp_err.h"
 #include "key_manager.h"
@@ -26,6 +27,7 @@ void clockin_app_start(void)
 
     ESP_ERROR_CHECK(wifi_manager_init());
     ESP_ERROR_CHECK(time_sync_init());
+    ESP_ERROR_CHECK(device_sync_init());
     ESP_ERROR_CHECK(clockin_flow_init());
     ESP_ERROR_CHECK(trigger_manager_init());
     ESP_ERROR_CHECK(ui_menu_init());
