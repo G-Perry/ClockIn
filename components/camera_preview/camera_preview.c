@@ -1,4 +1,4 @@
-#include "camera_preview.h"
+﻿#include "camera_preview.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -210,16 +210,7 @@ static bool camera_preview_get_face_box_snapshot(int *x0, int *y0, int *x1, int 
 
 static esp_err_t camera_preview_apply_profile(void)
 {
-    sensor_t *sensor = esp_camera_sensor_get();
-
-    if (sensor == NULL)
-    {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    sensor->set_framesize(sensor, FRAMESIZE_QVGA);
-    sensor->set_quality(sensor, 15);
-    return ESP_OK;
+    return camera_capture_apply_preview_profile();
 }
 
 static esp_err_t camera_preview_ensure_rgb565_buffer(void)
@@ -576,6 +567,10 @@ esp_err_t camera_preview_start(void)
     }
 
     ret = camera_preview_apply_profile();
+    if (ret == ESP_OK)
+    {
+        ret = camera_capture_discard_frames(1, 20);
+    }
     if (ret != ESP_OK)
     {
         if (xSemaphoreTake(s_camera_preview.mutex, portMAX_DELAY) == pdTRUE)
@@ -724,6 +719,7 @@ esp_err_t camera_preview_copy_latest_rgb888(uint8_t *buffer, size_t capacity, ca
     xSemaphoreGive(s_camera_preview.mutex);
     return ret;
 }
+
 
 
 

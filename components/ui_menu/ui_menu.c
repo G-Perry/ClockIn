@@ -1,4 +1,4 @@
-#include "ui_menu.h"
+﻿#include "ui_menu.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,6 +44,7 @@ typedef struct
     uint8_t menu_index;
     uint8_t phase;
     uint8_t rotate_ticks;
+    TickType_t preview_restart_holdoff_until;
     SemaphoreHandle_t mutex;
 } ui_menu_context_t;
 
@@ -194,6 +195,12 @@ static bool ui_menu_should_run_preview_locked(void)
     }
 
     if (startup_status_is_active() || clockin_flow_is_busy())
+    {
+        return false;
+    }
+
+    if (s_ui_menu.preview_restart_holdoff_until != 0 &&
+        xTaskGetTickCount() < s_ui_menu.preview_restart_holdoff_until)
     {
         return false;
     }
@@ -496,6 +503,20 @@ void ui_menu_handle_key_event(key_manager_key_id_t key, key_manager_event_t even
     ui_menu_sync_preview();
 }
 
+void ui_menu_suspend_preview_restart(uint32_t holdoff_ms)
+{
+    if (!s_ui_menu.initialized || s_ui_menu.mutex == NULL)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_ui_menu.mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_ui_menu.preview_restart_holdoff_until = xTaskGetTickCount() + pdMS_TO_TICKS(holdoff_ms);
+        xSemaphoreGive(s_ui_menu.mutex);
+    }
+}
+
 bool ui_menu_is_standby_active(void)
 {
     bool is_standby = false;
@@ -518,3 +539,4 @@ bool ui_menu_is_preview_active(void)
 {
     return camera_preview_is_active();
 }
+

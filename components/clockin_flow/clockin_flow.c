@@ -1,4 +1,4 @@
-#include "clockin_flow.h"
+﻿#include "clockin_flow.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -146,7 +146,15 @@ static void clockin_flow_task(void *arg)
         }
 
         clockin_flow_set_state(CLOCKIN_FLOW_STATE_CAPTURING, NULL);
-        ret = camera_capture_take(&frame);
+        ret = camera_capture_apply_upload_profile();
+        if (ret == ESP_OK)
+        {
+            ret = camera_capture_discard_frames(3, 40);
+        }
+        if (ret == ESP_OK)
+        {
+            ret = camera_capture_take(&frame);
+        }
         if (ret != ESP_OK)
         {
             ESP_LOGE(TAG, "capture failed: %s", esp_err_to_name(ret));
@@ -289,4 +297,5 @@ bool clockin_flow_is_busy(void)
 
     return busy;
 }
+
 

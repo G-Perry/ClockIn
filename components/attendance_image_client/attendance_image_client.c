@@ -1,4 +1,4 @@
-#include "attendance_image_client.h"
+﻿#include "attendance_image_client.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -206,7 +206,7 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
     root = cJSON_Parse(response_json);
     if (root == NULL)
     {
-        ESP_LOGE(TAG, "响应 JSON 解析失败");
+        ESP_LOGE(TAG, "response json parse failed");
         return ESP_FAIL;
     }
 
@@ -222,7 +222,7 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
 
     if (!cJSON_IsString(result_item) || result_item->valuestring == NULL)
     {
-        ESP_LOGE(TAG, "响应缺少 data.result 字段");
+        ESP_LOGE(TAG, "response missing data.result");
         cJSON_Delete(root);
         return ESP_FAIL;
     }
@@ -242,7 +242,7 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
     }
 
     ESP_LOGI(TAG,
-             "上传结果: code=%s msg=%s result=%s user=%s type=%s",
+             "upload result: code=%s msg=%s result=%s user=%s type=%s",
              cJSON_IsString(code_item) ? code_item->valuestring : (cJSON_IsNumber(code_item) ? "<number>" : ""),
              cJSON_IsString(msg_item) && msg_item->valuestring != NULL ? msg_item->valuestring : "",
              result_text,
@@ -300,7 +300,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
 
     if (frame->format != PIXFORMAT_JPEG)
     {
-        ESP_LOGE(TAG, "当前图像不是 JPEG，format=%d", frame->format);
+        ESP_LOGE(TAG, "frame is not jpeg, format=%d", frame->format);
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Not JPEG");
         attendance_image_client_store_last_info(&info);
         *result = info.result;
@@ -343,8 +343,11 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
 
     total_len = prefix_len_1 + prefix_len_2 + prefix_len_3 + (int)frame->len + suffix_len;
 
-    ESP_LOGI(TAG, "图片大小: %u bytes", (unsigned int)frame->len);
-    ESP_LOGI(TAG, "上传 URL: %s", APP_CONFIG_ATTENDANCE_IMAGE_URL);
+    ESP_LOGI(TAG, "image frame: %ux%u len=%u bytes",
+             frame->width,
+             frame->height,
+             (unsigned int)frame->len);
+    ESP_LOGI(TAG, "upload url: %s", APP_CONFIG_ATTENDANCE_IMAGE_URL);
 
     config.url = APP_CONFIG_ATTENDANCE_IMAGE_URL;
     config.method = HTTP_METHOD_POST;
@@ -354,7 +357,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     client = esp_http_client_init(&config);
     if (client == NULL)
     {
-        ESP_LOGE(TAG, "HTTP 客户端初始化失败");
+        ESP_LOGE(TAG, "http client init failed");
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, "Client init fail");
         attendance_image_client_store_last_info(&info);
         *result = info.result;
@@ -367,7 +370,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     ret = esp_http_client_open(client, total_len);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "打开 HTTP 连接失败: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "open http connection failed: %s", esp_err_to_name(ret));
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, esp_err_to_name(ret));
         esp_http_client_cleanup(client);
         attendance_image_client_store_last_info(&info);
@@ -394,7 +397,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     }
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "写入 multipart 请求体失败");
+        ESP_LOGE(TAG, "write multipart request failed");
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Write request fail");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
@@ -405,14 +408,14 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
 
     if (esp_http_client_fetch_headers(client) < 0)
     {
-        ESP_LOGW(TAG, "读取响应头失败，继续尝试获取响应体");
+        ESP_LOGW(TAG, "fetch response headers failed, continue reading body");
     }
 
     info.http_status = esp_http_client_get_status_code(client);
     read_len = esp_http_client_read_response(client, response.payload, sizeof(response.payload) - 1);
     if (read_len < 0)
     {
-        ESP_LOGE(TAG, "读取响应体失败");
+        ESP_LOGE(TAG, "read response body failed");
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_NET_ERROR, "Read response fail");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
@@ -425,8 +428,8 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     response.payload[response.length] = '\0';
     response.overflow = (read_len >= (int)(sizeof(response.payload) - 1));
 
-    ESP_LOGI(TAG, "HTTP 状态码: %d", info.http_status);
-    ESP_LOGI(TAG, "返回 JSON: %s", response.payload[0] != '\0' ? response.payload : "<empty>");
+    ESP_LOGI(TAG, "http status: %d", info.http_status);
+    ESP_LOGI(TAG, "response json: %s", response.payload[0] != '\0' ? response.payload : "<empty>");
 
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
@@ -468,7 +471,15 @@ static void attendance_image_client_task(void *arg)
         }
 
         display_status_show("Capturing...", "Please wait");
-        ret = camera_capture_take(&frame);
+        ret = camera_capture_apply_upload_profile();
+        if (ret == ESP_OK)
+        {
+            ret = camera_capture_discard_frames(3, 40);
+        }
+        if (ret == ESP_OK)
+        {
+            ret = camera_capture_take(&frame);
+        }
         if (ret != ESP_OK)
         {
             attendance_image_client_info_t info = {
@@ -480,7 +491,7 @@ static void attendance_image_client_task(void *arg)
                 .error = "Capture fail",
             };
 
-            ESP_LOGE(TAG, "抓拍失败: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "capture failed: %s", esp_err_to_name(ret));
             attendance_image_client_store_last_info(&info);
             display_status_show("Upload Fail", "");
             continue;
@@ -492,7 +503,7 @@ static void attendance_image_client_task(void *arg)
 
         if (ret != ESP_OK)
         {
-            ESP_LOGW(TAG, "抓拍上传流程失败: %s", esp_err_to_name(ret));
+            ESP_LOGW(TAG, "capture upload flow failed: %s", esp_err_to_name(ret));
         }
 
         display_status_show(attendance_image_client_result_text(result), "");
@@ -535,7 +546,7 @@ esp_err_t attendance_image_client_init(void)
     }
 
     s_attendance_image_client.initialized = true;
-    ESP_LOGI(TAG, "抓拍上传客户端已初始化");
+    ESP_LOGI(TAG, "attendance image client initialized");
     return ESP_OK;
 }
 
@@ -554,7 +565,7 @@ esp_err_t attendance_image_client_request(void)
 
     if (xQueueSend(s_attendance_image_client.request_queue, &request_token, 0) != pdTRUE)
     {
-        ESP_LOGW(TAG, "抓拍上传请求队列已满");
+        ESP_LOGW(TAG, "attendance image request queue full");
         return ESP_ERR_TIMEOUT;
     }
 
@@ -583,3 +594,5 @@ esp_err_t attendance_image_client_get_last_info(attendance_image_client_info_t *
 
     return ESP_FAIL;
 }
+
+

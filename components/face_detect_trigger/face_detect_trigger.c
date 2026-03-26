@@ -1,4 +1,4 @@
-#include "face_detect_trigger.h"
+﻿#include "face_detect_trigger.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -445,6 +445,7 @@ static void face_detect_trigger_task(void *arg)
                         ESP_LOGI(TAG, "trigger clockin flow from face detect");
                         ESP_LOGI(TAG, "pause detect before clockin flow");
                         (void)face_detect_trigger_pause();
+                        ui_menu_suspend_preview_restart(300);
                         camera_preview_stop();
                         vTaskDelay(pdMS_TO_TICKS(100));
                         display_status_set_text_updates_suspended(false);
@@ -635,6 +636,7 @@ extern "C" face_detect_state_t face_detect_trigger_get_state(void)
 
     return state;
 }
+
 
 
 

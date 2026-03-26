@@ -11,32 +11,73 @@
 #include "startup_status.h"
 #include "xl9555.h"
 
-#define CAMERA_CAPTURE_PIN_PWDN     GPIO_NUM_NC
-#define CAMERA_CAPTURE_PIN_RESET    GPIO_NUM_NC
-#define CAMERA_CAPTURE_PIN_XCLK     GPIO_NUM_NC
-#define CAMERA_CAPTURE_PIN_SIOD     GPIO_NUM_39
-#define CAMERA_CAPTURE_PIN_SIOC     GPIO_NUM_38
-#define CAMERA_CAPTURE_PIN_D7       GPIO_NUM_18
-#define CAMERA_CAPTURE_PIN_D6       GPIO_NUM_17
-#define CAMERA_CAPTURE_PIN_D5       GPIO_NUM_16
-#define CAMERA_CAPTURE_PIN_D4       GPIO_NUM_15
-#define CAMERA_CAPTURE_PIN_D3       GPIO_NUM_7
-#define CAMERA_CAPTURE_PIN_D2       GPIO_NUM_6
-#define CAMERA_CAPTURE_PIN_D1       GPIO_NUM_5
-#define CAMERA_CAPTURE_PIN_D0       GPIO_NUM_4
-#define CAMERA_CAPTURE_PIN_VSYNC    GPIO_NUM_47
-#define CAMERA_CAPTURE_PIN_HREF     GPIO_NUM_48
-#define CAMERA_CAPTURE_PIN_PCLK     GPIO_NUM_45
+#define CAMERA_CAPTURE_PIN_PWDN                 GPIO_NUM_NC
+#define CAMERA_CAPTURE_PIN_RESET                GPIO_NUM_NC
+#define CAMERA_CAPTURE_PIN_XCLK                 GPIO_NUM_NC
+#define CAMERA_CAPTURE_PIN_SIOD                 GPIO_NUM_39
+#define CAMERA_CAPTURE_PIN_SIOC                 GPIO_NUM_38
+#define CAMERA_CAPTURE_PIN_D7                   GPIO_NUM_18
+#define CAMERA_CAPTURE_PIN_D6                   GPIO_NUM_17
+#define CAMERA_CAPTURE_PIN_D5                   GPIO_NUM_16
+#define CAMERA_CAPTURE_PIN_D4                   GPIO_NUM_15
+#define CAMERA_CAPTURE_PIN_D3                   GPIO_NUM_7
+#define CAMERA_CAPTURE_PIN_D2                   GPIO_NUM_6
+#define CAMERA_CAPTURE_PIN_D1                   GPIO_NUM_5
+#define CAMERA_CAPTURE_PIN_D0                   GPIO_NUM_4
+#define CAMERA_CAPTURE_PIN_VSYNC                GPIO_NUM_47
+#define CAMERA_CAPTURE_PIN_HREF                 GPIO_NUM_48
+#define CAMERA_CAPTURE_PIN_PCLK                 GPIO_NUM_45
 
-#define CAMERA_CAPTURE_XCLK_HZ          20000000
-#define CAMERA_CAPTURE_JPEG_QUALITY     12
-#define CAMERA_CAPTURE_FB_COUNT_PSRAM   1
-#define CAMERA_CAPTURE_FB_COUNT_DRAM    1
+#define CAMERA_CAPTURE_XCLK_HZ                  20000000
+#define CAMERA_CAPTURE_PREVIEW_FRAMESIZE        FRAMESIZE_QVGA
+#define CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY     15
+#define CAMERA_CAPTURE_UPLOAD_FRAMESIZE         FRAMESIZE_VGA
+#define CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY      10
+#define CAMERA_CAPTURE_FB_COUNT_PSRAM           1
+#define CAMERA_CAPTURE_FB_COUNT_DRAM            1
 
 static const char *TAG = "camera_capture";
 static SemaphoreHandle_t s_camera_mutex = NULL;
 static bool s_camera_initialized = false;
 static bool s_frame_outstanding = false;
+
+static void camera_capture_apply_sensor_tuning_locked(sensor_t *sensor, bool upload_profile)
+{
+    int brightness = upload_profile ? 1 : 0;
+    int ae_level = upload_profile ? 1 : 0;
+    if (sensor == NULL)
+    {
+        return;
+    }
+    if (sensor->set_whitebal != NULL)
+    {
+        sensor->set_whitebal(sensor, 1);
+    }
+    if (sensor->set_awb_gain != NULL)
+    {
+        sensor->set_awb_gain(sensor, 1);
+    }
+    if (sensor->set_gain_ctrl != NULL)
+    {
+        sensor->set_gain_ctrl(sensor, 1);
+    }
+    if (sensor->set_exposure_ctrl != NULL)
+    {
+        sensor->set_exposure_ctrl(sensor, 1);
+    }
+    if (sensor->set_aec2 != NULL)
+    {
+        sensor->set_aec2(sensor, 1);
+    }
+    if (sensor->set_brightness != NULL)
+    {
+        sensor->set_brightness(sensor, brightness);
+    }
+    if (sensor->set_ae_level != NULL)
+    {
+        sensor->set_ae_level(sensor, ae_level);
+    }
+}
 
 static const char *camera_capture_pixformat_name(pixformat_t format)
 {
@@ -55,6 +96,21 @@ static const char *camera_capture_pixformat_name(pixformat_t format)
     }
 }
 
+static const char *camera_capture_profile_name(framesize_t frame_size)
+{
+    switch (frame_size)
+    {
+        case FRAMESIZE_QVGA:
+            return "QVGA";
+        case FRAMESIZE_VGA:
+            return "VGA";
+        case FRAMESIZE_SVGA:
+            return "SVGA";
+        default:
+            return "CUSTOM";
+    }
+}
+
 static void camera_capture_prepare_power(void)
 {
     xl9555_pin_write(OV_PWDN_IO, 0);
@@ -63,6 +119,33 @@ static void camera_capture_prepare_power(void)
     vTaskDelay(pdMS_TO_TICKS(50));
     xl9555_pin_write(OV_RESET_IO, 1);
     vTaskDelay(pdMS_TO_TICKS(50));
+}
+
+static esp_err_t camera_capture_apply_profile_locked(framesize_t frame_size, int jpeg_quality, const char *profile_name)
+{
+    sensor_t *sensor = esp_camera_sensor_get();
+    bool upload_profile = frame_size != CAMERA_CAPTURE_PREVIEW_FRAMESIZE;
+
+    if (sensor == NULL)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (s_frame_outstanding)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    sensor->set_framesize(sensor, frame_size);
+    sensor->set_quality(sensor, jpeg_quality);
+    camera_capture_apply_sensor_tuning_locked(sensor, upload_profile);
+    ESP_LOGI(TAG,
+             "camera profile applied: %s framesize=%s quality=%d brightness=%d ae_level=%d",
+             profile_name,
+             camera_capture_profile_name(frame_size),
+             jpeg_quality,
+             upload_profile ? 1 : 0,
+             upload_profile ? 1 : 0);
+    return ESP_OK;
 }
 
 esp_err_t camera_capture_init(void)
@@ -119,8 +202,8 @@ esp_err_t camera_capture_init(void)
     config.ledc_timer = LEDC_TIMER_0;
     config.ledc_channel = LEDC_CHANNEL_0;
     config.pixel_format = PIXFORMAT_JPEG;
-    config.frame_size = FRAMESIZE_QVGA;
-    config.jpeg_quality = CAMERA_CAPTURE_JPEG_QUALITY;
+    config.frame_size = CAMERA_CAPTURE_PREVIEW_FRAMESIZE;
+    config.jpeg_quality = CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY;
     config.fb_location = esp_psram_is_initialized() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
     config.fb_count = esp_psram_is_initialized() ? CAMERA_CAPTURE_FB_COUNT_PSRAM : CAMERA_CAPTURE_FB_COUNT_DRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
@@ -148,6 +231,94 @@ esp_err_t camera_capture_init(void)
         startup_status_try_finish();
     }
     xSemaphoreGive(s_camera_mutex);
+    return ESP_OK;
+}
+
+esp_err_t camera_capture_apply_preview_profile(void)
+{
+    esp_err_t ret;
+
+    if (!s_camera_initialized)
+    {
+        ret = camera_capture_init();
+        if (ret != ESP_OK)
+        {
+            return ret;
+        }
+    }
+
+    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ret = camera_capture_apply_profile_locked(CAMERA_CAPTURE_PREVIEW_FRAMESIZE,
+                                              CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY,
+                                              "preview");
+    xSemaphoreGive(s_camera_mutex);
+    return ret;
+}
+
+esp_err_t camera_capture_apply_upload_profile(void)
+{
+    esp_err_t ret;
+
+    if (!s_camera_initialized)
+    {
+        ret = camera_capture_init();
+        if (ret != ESP_OK)
+        {
+            return ret;
+        }
+    }
+
+    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ret = camera_capture_apply_profile_locked(CAMERA_CAPTURE_UPLOAD_FRAMESIZE,
+                                              CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY,
+                                              "upload");
+    xSemaphoreGive(s_camera_mutex);
+    return ret;
+}
+
+esp_err_t camera_capture_discard_frames(size_t count, uint32_t delay_ms)
+{
+    size_t index;
+
+    if (!s_camera_initialized)
+    {
+        esp_err_t ret = camera_capture_init();
+        if (ret != ESP_OK)
+        {
+            return ret;
+        }
+    }
+
+    for (index = 0; index < count; ++index)
+    {
+        camera_frame_t warmup = {0};
+        esp_err_t ret = camera_capture_take(&warmup);
+        if (ret == ESP_OK)
+        {
+            camera_capture_release(&warmup);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "discard frame %u failed: %s",
+                     (unsigned int)(index + 1U),
+                     esp_err_to_name(ret));
+            return ret;
+        }
+
+        if (delay_ms != 0)
+        {
+            vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        }
+    }
+
     return ESP_OK;
 }
 
@@ -224,3 +395,5 @@ void camera_capture_release(camera_frame_t *frame)
         memset(frame, 0, sizeof(*frame));
     }
 }
+
+
