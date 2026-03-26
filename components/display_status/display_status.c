@@ -1,4 +1,4 @@
-#include "display_status.h"
+﻿#include "display_status.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -58,6 +58,15 @@
 #define DISPLAY_STATUS_FOOTER_Y       220
 #define DISPLAY_STATUS_FOOTER_WIDTH   220
 #define DISPLAY_STATUS_FOOTER_FONT    12
+
+#define DISPLAY_STATUS_OVERLAY_W              176
+#define DISPLAY_STATUS_OVERLAY_H              46
+#define DISPLAY_STATUS_OVERLAY_PADDING_X      12
+#define DISPLAY_STATUS_OVERLAY_BOTTOM_MARGIN  18
+#define DISPLAY_STATUS_OVERLAY_TITLE_OFFSET_Y 8
+#define DISPLAY_STATUS_OVERLAY_TITLE_FONT     16
+#define DISPLAY_STATUS_OVERLAY_DETAIL_OFFSET_Y 27
+#define DISPLAY_STATUS_OVERLAY_DETAIL_FONT    12
 
 typedef enum
 {
@@ -562,6 +571,27 @@ static void display_status_buffer_draw_string(uint8_t *buffer,
     }
 }
 
+static uint16_t display_status_centered_text_x(const char *text, uint8_t size, uint16_t box_x, uint16_t box_width)
+{
+    size_t text_len;
+    uint16_t text_width;
+    uint16_t min_x = (uint16_t)(box_x + DISPLAY_STATUS_OVERLAY_PADDING_X);
+    uint16_t usable_width = (uint16_t)(box_width - DISPLAY_STATUS_OVERLAY_PADDING_X * 2U);
+
+    if (text == NULL)
+    {
+        return min_x;
+    }
+
+    text_len = strnlen(text, 48);
+    text_width = (uint16_t)(text_len * (size / 2U));
+    if (text_width >= usable_width)
+    {
+        return min_x;
+    }
+
+    return (uint16_t)(box_x + ((box_width - text_width) / 2U));
+}
 static void display_status_flush_screen_buffer_locked(void)
 {
     size_t offset = 0;
@@ -574,7 +604,8 @@ static void display_status_flush_screen_buffer_locked(void)
         {
             chunk = LCD_BUF_SIZE;
         }
-        lcd_write_data(s_screen_buffer + offset, (int)chunk);
+        memcpy(lcd_buf, s_screen_buffer + offset, chunk);
+        lcd_write_data(lcd_buf, (int)chunk);
         offset += chunk;
     }
 }
@@ -733,6 +764,124 @@ static void display_status_render_to_buffer_locked(void)
                                       WHITE);
 }
 
+void display_status_show_overlay(const char *title, const char *detail, uint16_t accent_color)
+{
+    char ascii_title[48] = {0};
+    char ascii_detail[48] = {0};
+    const char *detail_text = detail != NULL ? detail : "";
+    bool fallback_to_text = false;
+
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "display module init failed");
+        return;
+    }
+
+    if (!s_lcd_ready)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return;
+    }
+
+    if (!s_raw_frame_active || !display_status_ensure_screen_buffer_locked())
+    {
+        fallback_to_text = true;
+    }
+    else
+    {
+        uint16_t overlay_x = 0;
+        uint16_t overlay_y = 0;
+        uint16_t title_y = 0;
+        uint16_t detail_y = 0;
+        uint16_t title_x;
+        uint16_t detail_x;
+        uint16_t content_width = (uint16_t)(DISPLAY_STATUS_OVERLAY_W - DISPLAY_STATUS_OVERLAY_PADDING_X * 2U);
+
+        display_status_ascii_fallback(title, ascii_title, sizeof(ascii_title));
+        display_status_ascii_fallback(detail_text, ascii_detail, sizeof(ascii_detail));
+
+        if (lcd_self.width > DISPLAY_STATUS_OVERLAY_W)
+        {
+            overlay_x = (uint16_t)((lcd_self.width - DISPLAY_STATUS_OVERLAY_W) / 2U);
+        }
+
+        if (lcd_self.height > (uint16_t)(DISPLAY_STATUS_OVERLAY_H + DISPLAY_STATUS_OVERLAY_BOTTOM_MARGIN))
+        {
+            overlay_y = (uint16_t)(lcd_self.height - DISPLAY_STATUS_OVERLAY_H - DISPLAY_STATUS_OVERLAY_BOTTOM_MARGIN);
+        }
+
+        title_y = (uint16_t)(overlay_y + DISPLAY_STATUS_OVERLAY_TITLE_OFFSET_Y);
+        detail_y = (uint16_t)(overlay_y + DISPLAY_STATUS_OVERLAY_DETAIL_OFFSET_Y);
+        title_x = display_status_centered_text_x(ascii_title, DISPLAY_STATUS_OVERLAY_TITLE_FONT, overlay_x, DISPLAY_STATUS_OVERLAY_W);
+        detail_x = display_status_centered_text_x(ascii_detail, DISPLAY_STATUS_OVERLAY_DETAIL_FONT, overlay_x, DISPLAY_STATUS_OVERLAY_W);
+
+        display_status_buffer_fill_rect(s_screen_buffer,
+                                        lcd_self.width,
+                                        overlay_x,
+                                        overlay_y,
+                                        (uint16_t)(overlay_x + DISPLAY_STATUS_OVERLAY_W - 1),
+                                        (uint16_t)(overlay_y + DISPLAY_STATUS_OVERLAY_H - 1),
+                                        WHITE);
+        display_status_buffer_draw_hline(s_screen_buffer,
+                                         lcd_self.width,
+                                         overlay_x,
+                                         overlay_y,
+                                         DISPLAY_STATUS_OVERLAY_W,
+                                         GRAY);
+        display_status_buffer_draw_hline(s_screen_buffer,
+                                         lcd_self.width,
+                                         overlay_x,
+                                         (uint16_t)(overlay_y + DISPLAY_STATUS_OVERLAY_H - 1),
+                                         DISPLAY_STATUS_OVERLAY_W,
+                                         GRAY);
+        display_status_buffer_draw_string(s_screen_buffer,
+                                          lcd_self.width,
+                                          lcd_self.height,
+                                          title_x,
+                                          title_y,
+                                          content_width,
+                                          DISPLAY_STATUS_OVERLAY_TITLE_FONT,
+                                          DISPLAY_STATUS_OVERLAY_TITLE_FONT,
+                                          ascii_title,
+                                          accent_color,
+                                          WHITE);
+        display_status_buffer_draw_string(s_screen_buffer,
+                                          lcd_self.width,
+                                          lcd_self.height,
+                                          detail_x,
+                                          detail_y,
+                                          content_width,
+                                          DISPLAY_STATUS_OVERLAY_DETAIL_FONT,
+                                          DISPLAY_STATUS_OVERLAY_DETAIL_FONT,
+                                          ascii_detail,
+                                          BLUE,
+                                          WHITE);
+        s_raw_frame_active = true;
+        display_status_flush_screen_buffer_locked();
+        display_status_invalidate_drawn_locked();
+    }
+
+    xSemaphoreGive(s_display_mutex);
+
+    if (fallback_to_text)
+    {
+        display_status_show(title, detail_text);
+        return;
+    }
+
+    ESP_LOGI(TAG, "%s | %s", title != NULL ? title : "", detail_text);
+    printf("\r\n====================\r\n");
+    printf("%s\r\n", title != NULL ? title : "");
+    if (detail_text[0] != '\0')
+    {
+        printf("%s\r\n", detail_text);
+    }
+    printf("====================\r\n");
+}
 static void display_status_render_direct_locked(void)
 {
     char ascii1[48] = {0};
@@ -1068,6 +1217,7 @@ bool display_status_is_showing(const char *line1, const char *line2)
 
     return is_showing;
 }
+
 void display_status_show_rgb565_frame(const uint8_t *frame, size_t len)
 {
     size_t required_size;
@@ -1160,3 +1310,16 @@ void display_status_set_force_direct_render(bool enabled)
         xSemaphoreGive(s_display_mutex);
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+

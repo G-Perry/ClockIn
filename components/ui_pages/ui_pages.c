@@ -8,12 +8,18 @@
 #include "display_status.h"
 #include "esp_heap_caps.h"
 #include "wifi_manager.h"
+#include "lcd.h"
 
 #define UI_PAGES_LINE_LEN  64
 
 static void ui_pages_show_text(const char *line1, const char *line2)
 {
     display_status_show(line1, line2 != NULL ? line2 : "");
+}
+
+static void ui_pages_show_overlay(const char *line1, const char *line2, uint16_t accent_color)
+{
+    display_status_show_overlay(line1, line2 != NULL ? line2 : "", accent_color);
 }
 
 static void ui_pages_get_debug_snapshot(char *line1, size_t line1_len, char *line2, size_t line2_len)
@@ -104,13 +110,6 @@ void ui_pages_show_view(ui_pages_view_t view, uint8_t phase)
     switch (view)
     {
         case UI_PAGES_VIEW_STANDBY:
-            snprintf(line1, sizeof(line1), "WiFi: %s", wifi_status.connected ? "Connected" : "Disconnected");
-            snprintf(line2, sizeof(line2), "IP: %s", wifi_status.connected && wifi_status.ip[0] != '\0' ? wifi_status.ip : "--");
-            {
-                char line3[UI_PAGES_LINE_LEN] = {0};
-                snprintf(line3, sizeof(line3), "Device: %s", APP_CONFIG_ATTENDANCE_DEVICE_ID);
-                display_status_show_dashboard("Ready", line1, line2, line3);
-            }
             break;
 
         case UI_PAGES_VIEW_WIFI_INFO:
@@ -227,12 +226,12 @@ void ui_pages_show_reset_confirm(void)
 
 void ui_pages_show_capturing(void)
 {
-    ui_pages_show_text("Capturing...", "Please wait");
+    ui_pages_show_overlay("Capturing...", "Please wait", YELLOW);
 }
 
 void ui_pages_show_uploading(void)
 {
-    ui_pages_show_text("Uploading...", "Please wait");
+    ui_pages_show_overlay("Uploading...", "Please wait", BLUE);
 }
 
 void ui_pages_show_result(const attendance_image_client_info_t *info)
@@ -241,7 +240,7 @@ void ui_pages_show_result(const attendance_image_client_info_t *info)
 
     if (info == NULL)
     {
-        ui_pages_show_text("Failed", "");
+        ui_pages_show_overlay("Failed", "", RED);
         return;
     }
 
@@ -262,10 +261,31 @@ void ui_pages_show_result(const attendance_image_client_info_t *info)
         strlcpy(detail, info->error, sizeof(detail));
     }
 
-    ui_pages_show_text(attendance_image_client_result_text(info->result), detail);
+    {
+        uint16_t accent = RED;
+        switch (info->result)
+        {
+            case ATTENDANCE_IMAGE_RESULT_SUCCESS:
+                accent = GREEN;
+                break;
+            case ATTENDANCE_IMAGE_RESULT_DUPLICATE:
+                accent = YELLOW;
+                break;
+            case ATTENDANCE_IMAGE_RESULT_NOT_FOUND:
+            case ATTENDANCE_IMAGE_RESULT_NO_FACE:
+            case ATTENDANCE_IMAGE_RESULT_NET_ERROR:
+            case ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL:
+            case ATTENDANCE_IMAGE_RESULT_PARSE_ERROR:
+            case ATTENDANCE_IMAGE_RESULT_FAILED:
+            default:
+                accent = RED;
+                break;
+        }
+        ui_pages_show_overlay(attendance_image_client_result_text(info->result), detail, accent);
+    }
 }
 
 void ui_pages_show_cooldown(void)
 {
-    ui_pages_show_text("Cooling...", "Please wait");
+    ui_pages_show_overlay("Cooling...", "Please wait", GRAY);
 }

@@ -21,7 +21,6 @@ typedef enum
     UI_MENU_PAGE_MENU,
     UI_MENU_PAGE_WIFI_INFO,
     UI_MENU_PAGE_DEVICE_INFO,
-    UI_MENU_PAGE_CAMERA_PREVIEW,
     UI_MENU_PAGE_LAST_RESULT,
     UI_MENU_PAGE_DEBUG,
     UI_MENU_PAGE_RESET_CONFIRM,
@@ -31,7 +30,6 @@ typedef enum
 {
     UI_MENU_ITEM_WIFI_INFO = 0,
     UI_MENU_ITEM_DEVICE_INFO,
-    UI_MENU_ITEM_CAMERA_PREVIEW,
     UI_MENU_ITEM_LAST_RESULT,
     UI_MENU_ITEM_TRIGGER_MODE,
     UI_MENU_ITEM_TEST_UPLOAD,
@@ -49,11 +47,13 @@ typedef struct
     SemaphoreHandle_t mutex;
 } ui_menu_context_t;
 
-#define UI_MENU_REFRESH_MS   1000
-#define UI_MENU_ROTATE_TICKS 5
+#define UI_MENU_REFRESH_MS   200
+#define UI_MENU_ROTATE_TICKS 25
 
 static const char *TAG = "ui_menu";
 static ui_menu_context_t s_ui_menu = {0};
+
+static bool ui_menu_should_run_preview_locked(void);
 
 static const char *ui_menu_trigger_mode_text(void)
 {
@@ -91,8 +91,6 @@ static const char *ui_menu_item_text(ui_menu_item_t item)
             return "WiFi Info";
         case UI_MENU_ITEM_DEVICE_INFO:
             return "Device Info";
-        case UI_MENU_ITEM_CAMERA_PREVIEW:
-            return "Camera Preview";
         case UI_MENU_ITEM_LAST_RESULT:
             return "Last Result";
         case UI_MENU_ITEM_TRIGGER_MODE:
@@ -130,7 +128,10 @@ static void ui_menu_render_locked(void)
     switch (s_ui_menu.current_page)
     {
         case UI_MENU_PAGE_STANDBY:
-            ui_pages_show_view(UI_PAGES_VIEW_STANDBY, s_ui_menu.phase);
+            if (!ui_menu_should_run_preview_locked())
+            {
+                ui_pages_show_view(UI_PAGES_VIEW_STANDBY, s_ui_menu.phase);
+            }
             break;
         case UI_MENU_PAGE_MENU:
             ui_pages_show_menu(s_ui_menu.menu_index, UI_MENU_ITEM_MAX, ui_menu_item_text((ui_menu_item_t)s_ui_menu.menu_index));
@@ -150,7 +151,6 @@ static void ui_menu_render_locked(void)
         case UI_MENU_PAGE_RESET_CONFIRM:
             ui_pages_show_reset_confirm();
             break;
-        case UI_MENU_PAGE_CAMERA_PREVIEW:
         default:
             break;
     }
@@ -161,11 +161,7 @@ static void ui_menu_set_page_locked(ui_menu_page_t page)
     s_ui_menu.current_page = page;
     s_ui_menu.phase = 0;
     s_ui_menu.rotate_ticks = 0;
-
-    if (page != UI_MENU_PAGE_CAMERA_PREVIEW)
-    {
-        ui_menu_render_locked();
-    }
+    ui_menu_render_locked();
 }
 
 static void ui_menu_step_phase_locked(int step)
@@ -190,42 +186,108 @@ static void ui_menu_step_phase_locked(int step)
     ui_menu_render_locked();
 }
 
+static bool ui_menu_should_run_preview_locked(void)
+{
+    if (!s_ui_menu.initialized)
+    {
+        return false;
+    }
+
+    if (startup_status_is_active() || clockin_flow_is_busy())
+    {
+        return false;
+    }
+
+    if (s_ui_menu.current_page != UI_MENU_PAGE_STANDBY)
+    {
+        return false;
+    }
+
+    return true;
+}
+
+static void ui_menu_sync_preview(void)
+{
+    bool should_run = false;
+    bool is_running;
+
+    if (!s_ui_menu.initialized || s_ui_menu.mutex == NULL)
+    {
+        return;
+    }
+
+    is_running = camera_preview_is_active();
+
+    if (xSemaphoreTake(s_ui_menu.mutex, portMAX_DELAY) == pdTRUE)
+    {
+        should_run = ui_menu_should_run_preview_locked();
+        xSemaphoreGive(s_ui_menu.mutex);
+    }
+
+    if (should_run == is_running)
+    {
+        return;
+    }
+
+    if (should_run)
+    {
+        esp_err_t ret = camera_preview_start();
+        if (ret != ESP_OK)
+        {
+            ESP_LOGW(TAG, "standby preview start failed: %s", esp_err_to_name(ret));
+        }
+    }
+    else
+    {
+        camera_preview_stop();
+    }
+}
+
 static void ui_menu_task(void *arg)
 {
     (void)arg;
 
     while (1)
     {
-        if (startup_status_is_active() || clockin_flow_is_busy())
-        {
-            vTaskDelay(pdMS_TO_TICKS(UI_MENU_REFRESH_MS));
-            continue;
-        }
-
         if (xSemaphoreTake(s_ui_menu.mutex, portMAX_DELAY) == pdTRUE)
         {
-            switch (s_ui_menu.current_page)
+            if (!startup_status_is_active() && !clockin_flow_is_busy())
             {
-                case UI_MENU_PAGE_STANDBY:
-                case UI_MENU_PAGE_WIFI_INFO:
-                case UI_MENU_PAGE_DEVICE_INFO:
-                case UI_MENU_PAGE_LAST_RESULT:
-                case UI_MENU_PAGE_DEBUG:
-                    s_ui_menu.rotate_ticks++;
-                    if (s_ui_menu.rotate_ticks >= UI_MENU_ROTATE_TICKS)
-                    {
-                        s_ui_menu.rotate_ticks = 0;
-                        s_ui_menu.phase = (uint8_t)((s_ui_menu.phase + 1U) % ui_menu_phase_count(s_ui_menu.current_page));
-                        ui_menu_render_locked();
-                    }
-                    break;
-                default:
-                    break;
+                switch (s_ui_menu.current_page)
+                {
+                    case UI_MENU_PAGE_STANDBY:
+                        if (!ui_menu_should_run_preview_locked())
+                        {
+                            s_ui_menu.rotate_ticks++;
+                            if (s_ui_menu.rotate_ticks >= UI_MENU_ROTATE_TICKS)
+                            {
+                                s_ui_menu.rotate_ticks = 0;
+                                s_ui_menu.phase = (uint8_t)((s_ui_menu.phase + 1U) % ui_menu_phase_count(s_ui_menu.current_page));
+                                ui_menu_render_locked();
+                            }
+                        }
+                        break;
+                    case UI_MENU_PAGE_WIFI_INFO:
+                    case UI_MENU_PAGE_DEVICE_INFO:
+                    case UI_MENU_PAGE_LAST_RESULT:
+                    case UI_MENU_PAGE_DEBUG:
+                        s_ui_menu.rotate_ticks++;
+                        if (s_ui_menu.rotate_ticks >= UI_MENU_ROTATE_TICKS)
+                        {
+                            s_ui_menu.rotate_ticks = 0;
+                            s_ui_menu.phase = (uint8_t)((s_ui_menu.phase + 1U) % ui_menu_phase_count(s_ui_menu.current_page));
+                            ui_menu_render_locked();
+                        }
+                        break;
+                    default:
+                        break;
+                }
             }
 
             xSemaphoreGive(s_ui_menu.mutex);
         }
 
+        ui_menu_sync_preview();
         vTaskDelay(pdMS_TO_TICKS(UI_MENU_REFRESH_MS));
     }
 }
@@ -263,6 +325,8 @@ esp_err_t ui_menu_init(void)
         ui_menu_render_locked();
         xSemaphoreGive(s_ui_menu.mutex);
     }
+
+    ui_menu_sync_preview();
 
     ESP_LOGI(TAG, "ui menu ready");
     return ESP_OK;
@@ -333,17 +397,6 @@ void ui_menu_handle_key_event(key_manager_key_id_t key, key_manager_event_t even
                     case UI_MENU_ITEM_DEVICE_INFO:
                         ui_menu_set_page_locked(UI_MENU_PAGE_DEVICE_INFO);
                         break;
-                    case UI_MENU_ITEM_CAMERA_PREVIEW:
-                        xSemaphoreGive(s_ui_menu.mutex);
-                        if (camera_preview_start() == ESP_OK)
-                        {
-                            if (xSemaphoreTake(s_ui_menu.mutex, portMAX_DELAY) == pdTRUE)
-                            {
-                                ui_menu_set_page_locked(UI_MENU_PAGE_CAMERA_PREVIEW);
-                                xSemaphoreGive(s_ui_menu.mutex);
-                            }
-                        }
-                        return;
                     case UI_MENU_ITEM_LAST_RESULT:
                         ui_menu_set_page_locked(UI_MENU_PAGE_LAST_RESULT);
                         break;
@@ -422,14 +475,6 @@ void ui_menu_handle_key_event(key_manager_key_id_t key, key_manager_event_t even
             }
             break;
 
-        case UI_MENU_PAGE_CAMERA_PREVIEW:
-            if (key == KEY_MANAGER_KEY3)
-            {
-                camera_preview_stop();
-                ui_menu_set_page_locked(UI_MENU_PAGE_MENU);
-            }
-            break;
-
         case UI_MENU_PAGE_RESET_CONFIRM:
             if (key == KEY_MANAGER_KEY3)
             {
@@ -448,6 +493,7 @@ void ui_menu_handle_key_event(key_manager_key_id_t key, key_manager_event_t even
     }
 
     xSemaphoreGive(s_ui_menu.mutex);
+    ui_menu_sync_preview();
 }
 
 bool ui_menu_is_standby_active(void)
@@ -470,18 +516,5 @@ bool ui_menu_is_standby_active(void)
 
 bool ui_menu_is_preview_active(void)
 {
-    bool is_preview = false;
-
-    if (!s_ui_menu.initialized || startup_status_is_active())
-    {
-        return false;
-    }
-
-    if (xSemaphoreTake(s_ui_menu.mutex, portMAX_DELAY) == pdTRUE)
-    {
-        is_preview = (s_ui_menu.current_page == UI_MENU_PAGE_CAMERA_PREVIEW);
-        xSemaphoreGive(s_ui_menu.mutex);
-    }
-
-    return is_preview;
+    return camera_preview_is_active();
 }
