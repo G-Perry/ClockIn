@@ -1,4 +1,4 @@
-#include "trigger_manager.h"
+﻿#include "trigger_manager.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -55,7 +55,7 @@ static const char *trigger_manager_mode_text(trigger_mode_t mode)
 static esp_err_t trigger_manager_load_mode(trigger_mode_t *mode)
 {
     nvs_handle_t nvs_handle = 0;
-    uint8_t raw_mode = (uint8_t)TRIGGER_MODE_MANUAL;
+    uint8_t raw_mode = (uint8_t)TRIGGER_MODE_FACE_DETECT;
     esp_err_t ret;
 
     if (mode == NULL)
@@ -66,7 +66,7 @@ static esp_err_t trigger_manager_load_mode(trigger_mode_t *mode)
     ret = nvs_open(TRIGGER_MANAGER_NAMESPACE, NVS_READONLY, &nvs_handle);
     if (ret == ESP_ERR_NVS_NOT_FOUND)
     {
-        *mode = TRIGGER_MODE_MANUAL;
+        *mode = TRIGGER_MODE_FACE_DETECT;
         return ESP_OK;
     }
     if (ret != ESP_OK)
@@ -78,7 +78,7 @@ static esp_err_t trigger_manager_load_mode(trigger_mode_t *mode)
     nvs_close(nvs_handle);
     if (ret == ESP_ERR_NVS_NOT_FOUND)
     {
-        *mode = TRIGGER_MODE_MANUAL;
+        *mode = TRIGGER_MODE_FACE_DETECT;
         return ESP_OK;
     }
     if (ret != ESP_OK)
@@ -90,11 +90,11 @@ static esp_err_t trigger_manager_load_mode(trigger_mode_t *mode)
     {
         case TRIGGER_MODE_AUTO:
         case TRIGGER_MODE_FACE_DETECT:
+        case TRIGGER_MODE_MANUAL:
             *mode = (trigger_mode_t)raw_mode;
             break;
-        case TRIGGER_MODE_MANUAL:
         default:
-            *mode = TRIGGER_MODE_MANUAL;
+            *mode = TRIGGER_MODE_FACE_DETECT;
             break;
     }
 
@@ -123,12 +123,6 @@ static esp_err_t trigger_manager_save_mode(trigger_mode_t mode)
 
 static trigger_mode_t trigger_manager_sanitize_boot_mode(trigger_mode_t mode)
 {
-    if (mode == TRIGGER_MODE_FACE_DETECT)
-    {
-        ESP_LOGW(TAG, "face detect mode is downgraded to manual on boot");
-        return TRIGGER_MODE_MANUAL;
-    }
-
     return mode;
 }
 
@@ -423,3 +417,4 @@ void trigger_manager_notify_key_trigger(void)
 
     clockin_flow_trigger();
 }
+
