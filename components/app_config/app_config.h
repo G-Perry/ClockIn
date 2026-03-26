@@ -1,18 +1,16 @@
-#ifndef APP_CONFIG_H
+﻿#ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
 /*
- * 宸ョ▼绾ц皟璇?鍔熻兘閰嶇疆鍏ュ彛銆? * 鍚庣画鏂板鏄剧ず銆佹寜閿€佺綉缁滅瓑寮€鍏虫椂锛岀粺涓€寰€杩欓噷鎵╁睍銆? */
+ * 瀹搞儳鈻肩痪褑鐨熺拠?閸旂喕鍏橀柊宥囩枂閸忋儱褰涢妴? * 閸氬海鐢婚弬鏉款杻閺勫墽銇氶妴浣瑰瘻闁款喓鈧胶缍夌紒婊呯搼瀵偓閸忚櫕妞傞敍宀€绮烘稉鈧鈧潻娆撳櫡閹碘晛鐫嶉妴? */
 
 #define APP_CONFIG_LCD_SHOW_SYSINFO                    1
 #define APP_CONFIG_LCD_SYSINFO_REFRESH_MS              1000
 
 #define APP_CONFIG_KEY_LONG_PRESS_MS                   1500
 
-#define APP_CONFIG_ATTENDANCE_URL                      "http://10.16.109.174:8080/api/attendance"
 #define APP_CONFIG_ATTENDANCE_DEVICE_ID                "ESP32-001"
 #define APP_CONFIG_ATTENDANCE_HTTP_TIMEOUT_MS          5000
-#define APP_CONFIG_ATTENDANCE_QUEUE_LENGTH             4
 
 #define APP_CONFIG_ATTENDANCE_IMAGE_URL                "http://10.16.109.174:8080/api/attendance/image"
 #define APP_CONFIG_ATTENDANCE_IMAGE_HTTP_TIMEOUT_MS    15000
@@ -32,6 +30,7 @@
 #define APP_CONFIG_FACE_DETECT_PAUSE_AFTER_FOUND_MS    2000
 #define APP_CONFIG_CAMERA_PREVIEW_INTERVAL_MS          80
 #endif /* APP_CONFIG_H */
+
 
 
 
