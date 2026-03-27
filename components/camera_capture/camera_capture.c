@@ -1,4 +1,4 @@
-#include "camera_capture.h"
+﻿#include "camera_capture.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -36,17 +36,36 @@
 #define CAMERA_CAPTURE_FB_COUNT_PSRAM           1
 #define CAMERA_CAPTURE_FB_COUNT_DRAM            1
 
+typedef enum
+{
+    CAMERA_CAPTURE_MODE_NONE = 0,
+    CAMERA_CAPTURE_MODE_PREVIEW,
+    CAMERA_CAPTURE_MODE_UPLOAD,
+} camera_capture_mode_t;
+
 static const char *TAG = "camera_capture";
 static SemaphoreHandle_t s_camera_mutex = NULL;
 static bool s_camera_initialized = false;
 static bool s_frame_outstanding = false;
+static camera_capture_mode_t s_camera_mode = CAMERA_CAPTURE_MODE_NONE;
+
+static int camera_capture_get_brightness(bool upload_profile)
+{
+    (void)upload_profile;
+    return 0;
+}
+
+static int camera_capture_get_ae_level(bool upload_profile)
+{
+    (void)upload_profile;
+    return 0;
+}
 
 static void camera_capture_apply_sensor_tuning_locked(sensor_t *sensor, bool upload_profile)
 {
-    // int brightness = upload_profile ? 2 : 0;
-    // int ae_level = upload_profile ? 1 : 0;
-    int brightness = 0;
-    int ae_level = 0;
+    int brightness = camera_capture_get_brightness(upload_profile);
+    int ae_level = camera_capture_get_ae_level(upload_profile);
+
     if (sensor == NULL)
     {
         return;
@@ -113,6 +132,20 @@ static const char *camera_capture_profile_name(framesize_t frame_size)
     }
 }
 
+static const char *camera_capture_mode_name(camera_capture_mode_t mode)
+{
+    switch (mode)
+    {
+        case CAMERA_CAPTURE_MODE_PREVIEW:
+            return "preview";
+        case CAMERA_CAPTURE_MODE_UPLOAD:
+            return "upload";
+        case CAMERA_CAPTURE_MODE_NONE:
+        default:
+            return "none";
+    }
+}
+
 static void camera_capture_prepare_power(void)
 {
     xl9555_pin_write(OV_PWDN_IO, 0);
@@ -123,61 +156,61 @@ static void camera_capture_prepare_power(void)
     vTaskDelay(pdMS_TO_TICKS(50));
 }
 
-static esp_err_t camera_capture_apply_profile_locked(framesize_t frame_size, int jpeg_quality, const char *profile_name)
+static esp_err_t camera_capture_deinit_locked(void)
 {
-    sensor_t *sensor = esp_camera_sensor_get();
-    bool upload_profile = frame_size != CAMERA_CAPTURE_PREVIEW_FRAMESIZE;
+    esp_err_t ret;
 
-    if (sensor == NULL)
+    if (!s_camera_initialized)
     {
-        return ESP_ERR_INVALID_STATE;
+        s_camera_mode = CAMERA_CAPTURE_MODE_NONE;
+        return ESP_OK;
     }
 
     if (s_frame_outstanding)
     {
         return ESP_ERR_INVALID_STATE;
     }
-    sensor->set_framesize(sensor, frame_size);
-    sensor->set_quality(sensor, jpeg_quality);
-    camera_capture_apply_sensor_tuning_locked(sensor, upload_profile);
-    ESP_LOGI(TAG,
-             "camera profile applied: %s framesize=%s quality=%d brightness=%d ae_level=%d",
-             profile_name,
-             camera_capture_profile_name(frame_size),
-             jpeg_quality,
-             upload_profile ? 2 : 0,
-             upload_profile ? 1 : 0);
+
+    ret = esp_camera_deinit();
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "camera deinit failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    s_camera_initialized = false;
+    s_camera_mode = CAMERA_CAPTURE_MODE_NONE;
+    ESP_LOGI(TAG, "camera deinitialized");
     return ESP_OK;
 }
 
-esp_err_t camera_capture_init(void)
+static esp_err_t camera_capture_init_mode_locked(camera_capture_mode_t mode,
+                                                 framesize_t frame_size,
+                                                 int jpeg_quality,
+                                                 const char *profile_name)
 {
     camera_config_t config = {0};
+    sensor_t *sensor = NULL;
     esp_err_t ret;
+    bool upload_profile = (mode == CAMERA_CAPTURE_MODE_UPLOAD);
 
-    if (s_camera_initialized)
+    if (s_frame_outstanding)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (s_camera_initialized && s_camera_mode == mode)
     {
         return ESP_OK;
     }
 
-    if (s_camera_mutex == NULL)
+    if (s_camera_initialized)
     {
-        s_camera_mutex = xSemaphoreCreateMutex();
-        if (s_camera_mutex == NULL)
+        ret = camera_capture_deinit_locked();
+        if (ret != ESP_OK)
         {
-            return ESP_ERR_NO_MEM;
+            return ret;
         }
-    }
-
-    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
-    {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    if (s_camera_initialized)
-    {
-        xSemaphoreGive(s_camera_mutex);
-        return ESP_OK;
     }
 
     startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Init...");
@@ -204,8 +237,8 @@ esp_err_t camera_capture_init(void)
     config.ledc_timer = LEDC_TIMER_0;
     config.ledc_channel = LEDC_CHANNEL_0;
     config.pixel_format = PIXFORMAT_JPEG;
-    config.frame_size = CAMERA_CAPTURE_PREVIEW_FRAMESIZE;
-    config.jpeg_quality = CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY;
+    config.frame_size = frame_size;
+    config.jpeg_quality = jpeg_quality;
     config.fb_location = esp_psram_is_initialized() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
     config.fb_count = esp_psram_is_initialized() ? CAMERA_CAPTURE_FB_COUNT_PSRAM : CAMERA_CAPTURE_FB_COUNT_DRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
@@ -213,77 +246,110 @@ esp_err_t camera_capture_init(void)
     ret = esp_camera_init(&config);
     if (ret != ESP_OK)
     {
-        ESP_LOGE(TAG, "camera init failed: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "camera init failed: mode=%s err=%s", camera_capture_mode_name(mode), esp_err_to_name(ret));
         startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Init Fail");
-        xSemaphoreGive(s_camera_mutex);
         return ret;
     }
 
+    sensor = esp_camera_sensor_get();
+    camera_capture_apply_sensor_tuning_locked(sensor, upload_profile);
+
     ESP_LOGI(TAG,
-             "Camera ready: framesize=%d format=%s fb_count=%d fb_location=%s",
-             config.frame_size,
-             camera_capture_pixformat_name(config.pixel_format),
+             "camera initialized: mode=%s framesize=%s quality=%d fb_count=%d fb_location=%s format=%s brightness=%d ae_level=%d",
+             profile_name,
+             camera_capture_profile_name(frame_size),
+             jpeg_quality,
              config.fb_count,
-             config.fb_location == CAMERA_FB_IN_PSRAM ? "PSRAM" : "DRAM");
+             config.fb_location == CAMERA_FB_IN_PSRAM ? "PSRAM" : "DRAM",
+             camera_capture_pixformat_name(config.pixel_format),
+             camera_capture_get_brightness(upload_profile),
+             camera_capture_get_ae_level(upload_profile));
 
     s_camera_initialized = true;
+    s_camera_mode = mode;
     startup_status_set_line(STARTUP_STATUS_ITEM_CAMERA, "Cam: Ready JPEG");
     startup_status_set_ready(STARTUP_STATUS_ITEM_CAMERA, true);
-    if (startup_status_is_active()) {
+    if (startup_status_is_active())
+    {
         startup_status_try_finish();
     }
-    xSemaphoreGive(s_camera_mutex);
     return ESP_OK;
+}
+
+static esp_err_t camera_capture_init_mode(camera_capture_mode_t mode,
+                                          framesize_t frame_size,
+                                          int jpeg_quality,
+                                          const char *profile_name)
+{
+    esp_err_t ret;
+
+    if (s_camera_mutex == NULL)
+    {
+        s_camera_mutex = xSemaphoreCreateMutex();
+        if (s_camera_mutex == NULL)
+        {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ret = camera_capture_init_mode_locked(mode, frame_size, jpeg_quality, profile_name);
+    xSemaphoreGive(s_camera_mutex);
+    return ret;
+}
+
+esp_err_t camera_capture_init(void)
+{
+    return camera_capture_init_preview_mode();
+}
+
+esp_err_t camera_capture_deinit(void)
+{
+    esp_err_t ret;
+
+    if (s_camera_mutex == NULL)
+    {
+        return ESP_OK;
+    }
+
+    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ret = camera_capture_deinit_locked();
+    xSemaphoreGive(s_camera_mutex);
+    return ret;
+}
+
+esp_err_t camera_capture_init_preview_mode(void)
+{
+    return camera_capture_init_mode(CAMERA_CAPTURE_MODE_PREVIEW,
+                                    CAMERA_CAPTURE_PREVIEW_FRAMESIZE,
+                                    CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY,
+                                    "preview");
+}
+
+esp_err_t camera_capture_init_upload_mode(void)
+{
+    return camera_capture_init_mode(CAMERA_CAPTURE_MODE_UPLOAD,
+                                    CAMERA_CAPTURE_UPLOAD_FRAMESIZE,
+                                    CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY,
+                                    "upload");
 }
 
 esp_err_t camera_capture_apply_preview_profile(void)
 {
-    esp_err_t ret;
-
-    if (!s_camera_initialized)
-    {
-        ret = camera_capture_init();
-        if (ret != ESP_OK)
-        {
-            return ret;
-        }
-    }
-
-    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
-    {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    ret = camera_capture_apply_profile_locked(CAMERA_CAPTURE_PREVIEW_FRAMESIZE,
-                                              CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY,
-                                              "preview");
-    xSemaphoreGive(s_camera_mutex);
-    return ret;
+    return camera_capture_init_preview_mode();
 }
 
 esp_err_t camera_capture_apply_upload_profile(void)
 {
-    esp_err_t ret;
-
-    if (!s_camera_initialized)
-    {
-        ret = camera_capture_init();
-        if (ret != ESP_OK)
-        {
-            return ret;
-        }
-    }
-
-    if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
-    {
-        return ESP_ERR_TIMEOUT;
-    }
-
-    ret = camera_capture_apply_profile_locked(CAMERA_CAPTURE_UPLOAD_FRAMESIZE,
-                                              CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY,
-                                              "upload");
-    xSemaphoreGive(s_camera_mutex);
-    return ret;
+    return camera_capture_init_upload_mode();
 }
 
 esp_err_t camera_capture_discard_frames(size_t count, uint32_t delay_ms)
@@ -292,11 +358,7 @@ esp_err_t camera_capture_discard_frames(size_t count, uint32_t delay_ms)
 
     if (!s_camera_initialized)
     {
-        esp_err_t ret = camera_capture_init();
-        if (ret != ESP_OK)
-        {
-            return ret;
-        }
+        return ESP_ERR_INVALID_STATE;
     }
 
     for (index = 0; index < count; ++index)
@@ -337,11 +399,7 @@ esp_err_t camera_capture_take(camera_frame_t *frame)
 
     if (!s_camera_initialized)
     {
-        esp_err_t ret = camera_capture_init();
-        if (ret != ESP_OK)
-        {
-            return ret;
-        }
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (xSemaphoreTake(s_camera_mutex, portMAX_DELAY) != pdTRUE)
@@ -397,5 +455,3 @@ void camera_capture_release(camera_frame_t *frame)
         memset(frame, 0, sizeof(*frame));
     }
 }
-
-

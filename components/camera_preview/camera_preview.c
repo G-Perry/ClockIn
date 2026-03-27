@@ -32,6 +32,7 @@ typedef struct
     bool initialized;
     bool active;
     bool starting;
+    bool busy;
     SemaphoreHandle_t mutex;
     TaskHandle_t task_handle;
     uint8_t *rgb565_buffer;
@@ -55,6 +56,19 @@ typedef struct
 
 static const char *TAG = "camera_preview";
 static camera_preview_context_t s_camera_preview = {0};
+static void camera_preview_set_busy(bool busy)
+{
+    if (!s_camera_preview.initialized || s_camera_preview.mutex == NULL)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_camera_preview.mutex, portMAX_DELAY) == pdTRUE)
+    {
+        s_camera_preview.busy = busy;
+        xSemaphoreGive(s_camera_preview.mutex);
+    }
+}
 
 static void camera_preview_rgb888_to_rgb565_be(const uint8_t *src, uint8_t *dst, size_t pixel_count)
 {
@@ -210,7 +224,7 @@ static bool camera_preview_get_face_box_snapshot(int *x0, int *y0, int *x1, int 
 
 static esp_err_t camera_preview_apply_profile(void)
 {
-    return camera_capture_apply_preview_profile();
+    return camera_capture_init_preview_mode();
 }
 
 static esp_err_t camera_preview_ensure_rgb565_buffer(void)
@@ -376,9 +390,11 @@ static void camera_preview_task(void *arg)
         }
 
         camera_frame_t frame = {0};
+        camera_preview_set_busy(true);
         esp_err_t ret = camera_capture_take(&frame);
         if (ret != ESP_OK)
         {
+            camera_preview_set_busy(false);
             ESP_LOGW(TAG, "preview capture failed: %s", esp_err_to_name(ret));
             vTaskDelay(pdMS_TO_TICKS(150));
             continue;
@@ -386,8 +402,10 @@ static void camera_preview_task(void *arg)
 
         if (frame.format != PIXFORMAT_JPEG)
         {
+            camera_preview_set_busy(false);
             ESP_LOGW(TAG, "preview frame format unsupported: %d", (int)frame.format);
             camera_capture_release(&frame);
+            camera_preview_set_busy(false);
             vTaskDelay(pdMS_TO_TICKS(150));
             continue;
         }
@@ -400,6 +418,7 @@ static void camera_preview_task(void *arg)
                 ESP_LOGW(TAG, "skip invalid jpeg frame, len=%u fail_count=%u", (unsigned int)frame.len, (unsigned int)decode_fail_count);
             }
             camera_capture_release(&frame);
+            camera_preview_set_busy(false);
             vTaskDelay(pdMS_TO_TICKS(80));
             continue;
         }
@@ -417,6 +436,7 @@ static void camera_preview_task(void *arg)
                 ESP_LOGW(TAG, "preview decode failed, fail_count=%u", (unsigned int)decode_fail_count);
             }
             camera_capture_release(&frame);
+            camera_preview_set_busy(false);
             vTaskDelay(pdMS_TO_TICKS(80));
             continue;
         }
@@ -459,6 +479,7 @@ static void camera_preview_task(void *arg)
         }
 
         camera_capture_release(&frame);
+            camera_preview_set_busy(false);
         vTaskDelay(pdMS_TO_TICKS(APP_CONFIG_CAMERA_PREVIEW_INTERVAL_MS));
     }
 }
@@ -522,7 +543,7 @@ esp_err_t camera_preview_start(void)
         return ESP_OK;
     }
 
-    ret = camera_capture_init();
+    ret = camera_capture_init_preview_mode();
     if (ret != ESP_OK)
     {
         if (xSemaphoreTake(s_camera_preview.mutex, portMAX_DELAY) == pdTRUE)
@@ -614,6 +635,42 @@ void camera_preview_stop(void)
     if (was_active)
     {
         ESP_LOGI(TAG, "camera preview stopped");
+    }
+}
+
+esp_err_t camera_preview_stop_and_wait(uint32_t timeout_ms)
+{
+    TickType_t start_tick = xTaskGetTickCount();
+
+    camera_preview_stop();
+
+    while (1)
+    {
+        bool busy = false;
+
+        if (!s_camera_preview.initialized || s_camera_preview.mutex == NULL)
+        {
+            return ESP_OK;
+        }
+
+        if (xSemaphoreTake(s_camera_preview.mutex, portMAX_DELAY) == pdTRUE)
+        {
+            busy = s_camera_preview.busy;
+            xSemaphoreGive(s_camera_preview.mutex);
+        }
+
+        if (!busy)
+        {
+            return ESP_OK;
+        }
+
+        if (timeout_ms != 0 &&
+            pdTICKS_TO_MS(xTaskGetTickCount() - start_tick) >= timeout_ms)
+        {
+            return ESP_ERR_TIMEOUT;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
@@ -719,6 +776,12 @@ esp_err_t camera_preview_copy_latest_rgb888(uint8_t *buffer, size_t capacity, ca
     xSemaphoreGive(s_camera_preview.mutex);
     return ret;
 }
+
+
+
+
+
+
 
 
 

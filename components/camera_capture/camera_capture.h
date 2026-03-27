@@ -16,6 +16,9 @@ typedef struct {
 } camera_frame_t;
 
 esp_err_t camera_capture_init(void);
+esp_err_t camera_capture_deinit(void);
+esp_err_t camera_capture_init_preview_mode(void);
+esp_err_t camera_capture_init_upload_mode(void);
 esp_err_t camera_capture_apply_preview_profile(void);
 esp_err_t camera_capture_apply_upload_profile(void);
 esp_err_t camera_capture_discard_frames(size_t count, uint32_t delay_ms);
