@@ -1,4 +1,4 @@
-#ifndef APP_CONFIG_H
+﻿#ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
 /*
@@ -15,6 +15,7 @@
 #define APP_CONFIG_DEVICE_NAME                         "XXXX\u8003\u52e4\u673a"
 #define APP_CONFIG_DEVICE_MODEL                        "DNESP32S3"
 #define APP_CONFIG_ATTENDANCE_DEVICE_ID                APP_CONFIG_DEVICE_ID
+#define APP_CONFIG_DEVICE_CODE_SM4_KEY                 "3F7E9A2C8B5D1F4E"
 #define APP_CONFIG_ATTENDANCE_HTTP_TIMEOUT_MS          5000
 
 #define APP_CONFIG_ENV_DEVELOPMENT                     0
@@ -23,6 +24,9 @@
 
 #define APP_CONFIG_DEVICE_SAVE_URL_DEV                 "http://10.16.109.167:8080/device/save"
 #define APP_CONFIG_DEVICE_SAVE_URL_PROD                ""
+/*
+#define APP_CONFIG_CLOCKIN_URL_DEV                     "http://10.16.109.174:8080/api/attendance/image"
+*/
 #define APP_CONFIG_CLOCKIN_URL_DEV                     "http://10.16.109.167:8080/clockIn/clockIn"
 #define APP_CONFIG_CLOCKIN_URL_PROD                    ""
 
