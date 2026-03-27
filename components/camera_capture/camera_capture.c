@@ -32,7 +32,7 @@
 #define CAMERA_CAPTURE_PREVIEW_FRAMESIZE        FRAMESIZE_QVGA
 #define CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY     15
 #define CAMERA_CAPTURE_UPLOAD_FRAMESIZE         FRAMESIZE_VGA
-#define CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY      12
+#define CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY      15
 #define CAMERA_CAPTURE_FB_COUNT_PSRAM           1
 #define CAMERA_CAPTURE_FB_COUNT_DRAM            1
 
@@ -43,8 +43,10 @@ static bool s_frame_outstanding = false;
 
 static void camera_capture_apply_sensor_tuning_locked(sensor_t *sensor, bool upload_profile)
 {
-    int brightness = upload_profile ? 2 : 0;
-    int ae_level = upload_profile ? 1 : 0;
+    // int brightness = upload_profile ? 2 : 0;
+    // int ae_level = upload_profile ? 1 : 0;
+    int brightness = 0;
+    int ae_level = 0;
     if (sensor == NULL)
     {
         return;

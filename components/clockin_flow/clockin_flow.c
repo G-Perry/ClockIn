@@ -16,8 +16,15 @@
 #define CLOCKIN_FLOW_COOLDOWN_MS      2000
 #define CLOCKIN_FLOW_TASK_STACK_SIZE  6144
 #define CLOCKIN_FLOW_TASK_PRIORITY    5
-#define CLOCKIN_FLOW_CAPTURE_UI_SETTLE_MS       150
-#define CLOCKIN_FLOW_CAPTURE_PROFILE_SETTLE_MS  120
+#define CLOCKIN_FLOW_CAPTURE_UI_SETTLE_MS       250
+#define CLOCKIN_FLOW_CAPTURE_PROFILE_SETTLE_MS  300
+#define CLOCKIN_FLOW_CAPTURE_DISCARD_COUNT      4
+#define CLOCKIN_FLOW_CAPTURE_DISCARD_DELAY_MS   100
+#define CLOCKIN_FLOW_CAPTURE_RETRY_COUNT        5
+#define CLOCKIN_FLOW_CAPTURE_RETRY_DELAY_MS     150
+#define CLOCKIN_FLOW_CAPTURE_REAPPLY_SETTLE_MS  400
+#define CLOCKIN_FLOW_CAPTURE_REAPPLY_DISCARD_COUNT 3
+#define CLOCKIN_FLOW_CAPTURE_REAPPLY_DISCARD_DELAY_MS 120
 
 typedef enum
 {
@@ -149,15 +156,77 @@ static void clockin_flow_task(void *arg)
 
         clockin_flow_set_state(CLOCKIN_FLOW_STATE_CAPTURING, NULL);
         vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_UI_SETTLE_MS));
+
         ret = camera_capture_apply_upload_profile();
         if (ret == ESP_OK)
         {
+            esp_err_t discard_ret;
+            int capture_attempt;
+
             vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_PROFILE_SETTLE_MS));
-            ret = camera_capture_discard_frames(2, 60);
-        }
-        if (ret == ESP_OK)
-        {
-            ret = camera_capture_take(&frame);
+
+            discard_ret = camera_capture_discard_frames(CLOCKIN_FLOW_CAPTURE_DISCARD_COUNT,
+                                                        CLOCKIN_FLOW_CAPTURE_DISCARD_DELAY_MS);
+            if (discard_ret != ESP_OK)
+            {
+                ESP_LOGW(TAG, "discard warmup failed: %s", esp_err_to_name(discard_ret));
+                vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_RETRY_DELAY_MS));
+            }
+
+            ret = ESP_FAIL;
+            for (capture_attempt = 0; capture_attempt < CLOCKIN_FLOW_CAPTURE_RETRY_COUNT; capture_attempt++)
+            {
+                ret = camera_capture_take(&frame);
+                if (ret == ESP_OK)
+                {
+                    break;
+                }
+
+                ESP_LOGW(TAG,
+                         "capture attempt %d/%d failed: %s",
+                         capture_attempt + 1,
+                         CLOCKIN_FLOW_CAPTURE_RETRY_COUNT,
+                         esp_err_to_name(ret));
+                vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_RETRY_DELAY_MS));
+            }
+
+            /* 第一轮仍失败，则重新 apply 一次 upload profile，再慢速暖机一次 */
+            if (ret != ESP_OK)
+            {
+                ESP_LOGW(TAG, "capture still unstable, re-apply upload profile");
+
+                ret = camera_capture_apply_upload_profile();
+                if (ret == ESP_OK)
+                {
+                    vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_REAPPLY_SETTLE_MS));
+
+                    discard_ret = camera_capture_discard_frames(
+                        CLOCKIN_FLOW_CAPTURE_REAPPLY_DISCARD_COUNT,
+                        CLOCKIN_FLOW_CAPTURE_REAPPLY_DISCARD_DELAY_MS);
+                    if (discard_ret != ESP_OK)
+                    {
+                        ESP_LOGW(TAG, "reapply discard failed: %s", esp_err_to_name(discard_ret));
+                        vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_RETRY_DELAY_MS));
+                    }
+
+                    ret = ESP_FAIL;
+                    for (capture_attempt = 0; capture_attempt < 3; capture_attempt++)
+                    {
+                        ret = camera_capture_take(&frame);
+                        if (ret == ESP_OK)
+                        {
+                            break;
+                        }
+
+                        ESP_LOGW(TAG,
+                                 "capture retry after reapply %d/%d failed: %s",
+                                 capture_attempt + 1,
+                                 3,
+                                 esp_err_to_name(ret));
+                        vTaskDelay(pdMS_TO_TICKS(180));
+                    }
+                }
+            }
         }
         if (ret != ESP_OK)
         {
