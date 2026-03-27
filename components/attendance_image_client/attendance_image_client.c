@@ -1,9 +1,10 @@
-﻿#include "attendance_image_client.h"
+#include "attendance_image_client.h"
 
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -418,6 +419,9 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
     cJSON *user_item = NULL;
     cJSON *type_item = NULL;
     const char *result_text = NULL;
+    const char *msg_text = NULL;
+    int business_code = 0;
+    bool has_business_code = false;
 
     if (info == NULL)
     {
@@ -448,36 +452,72 @@ static esp_err_t attendance_image_client_parse_response(const char *response_jso
         type_item = cJSON_GetObjectItem(data, "type");
     }
 
-    if (!cJSON_IsString(result_item) || result_item->valuestring == NULL)
+    if (cJSON_IsNumber(code_item))
     {
-        ESP_LOGE(TAG, "response missing data.result");
+        business_code = code_item->valueint;
+        has_business_code = true;
+    }
+    else if (cJSON_IsString(code_item) && code_item->valuestring != NULL)
+    {
+        business_code = atoi(code_item->valuestring);
+        has_business_code = true;
+    }
+
+    if (cJSON_IsString(msg_item) && msg_item->valuestring != NULL)
+    {
+        msg_text = msg_item->valuestring;
+    }
+
+    if (cJSON_IsString(result_item) && result_item->valuestring != NULL)
+    {
+        result_text = result_item->valuestring;
+        info->result = attendance_image_client_map_result_text(result_text);
+        info->error[0] = '\0';
+
+        if (cJSON_IsString(user_item) && user_item->valuestring != NULL)
+        {
+            strlcpy(info->user, user_item->valuestring, sizeof(info->user));
+        }
+
+        if (cJSON_IsString(type_item) && type_item->valuestring != NULL)
+        {
+            strlcpy(info->type, type_item->valuestring, sizeof(info->type));
+        }
+
+        ESP_LOGI(TAG,
+                 "upload result: code=%d msg=%s result=%s user=%s type=%s",
+                 has_business_code ? business_code : 0,
+                 msg_text != NULL ? msg_text : "",
+                 result_text,
+                 info->user,
+                 info->type);
         cJSON_Delete(root);
-        return ESP_FAIL;
+        return ESP_OK;
     }
 
-    result_text = result_item->valuestring;
-    info->result = attendance_image_client_map_result_text(result_text);
-    info->error[0] = '\0';
-
-    if (cJSON_IsString(user_item) && user_item->valuestring != NULL)
+    if (has_business_code)
     {
-        strlcpy(info->user, user_item->valuestring, sizeof(info->user));
+        info->result = (business_code == 200) ? ATTENDANCE_IMAGE_RESULT_SUCCESS : ATTENDANCE_IMAGE_RESULT_FAILED;
+        if (msg_text != NULL && business_code != 200)
+        {
+            strlcpy(info->error, msg_text, sizeof(info->error));
+        }
+        else
+        {
+            info->error[0] = '\0';
+        }
+
+        ESP_LOGI(TAG,
+                 "upload result: code=%d msg=%s",
+                 business_code,
+                 msg_text != NULL ? msg_text : "");
+        cJSON_Delete(root);
+        return ESP_OK;
     }
 
-    if (cJSON_IsString(type_item) && type_item->valuestring != NULL)
-    {
-        strlcpy(info->type, type_item->valuestring, sizeof(info->type));
-    }
-
-    ESP_LOGI(TAG,
-             "upload result: code=%s msg=%s result=%s user=%s type=%s",
-             cJSON_IsString(code_item) ? code_item->valuestring : (cJSON_IsNumber(code_item) ? "<number>" : ""),
-             cJSON_IsString(msg_item) && msg_item->valuestring != NULL ? msg_item->valuestring : "",
-             result_text,
-             info->user,
-             info->type);
+    ESP_LOGE(TAG, "response missing data.result and code");
     cJSON_Delete(root);
-    return ESP_OK;
+    return ESP_FAIL;
 }
 
 esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, attendance_image_result_t *result)

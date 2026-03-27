@@ -1,4 +1,4 @@
-﻿#include "clockin_flow.h"
+#include "clockin_flow.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -16,6 +16,8 @@
 #define CLOCKIN_FLOW_COOLDOWN_MS      2000
 #define CLOCKIN_FLOW_TASK_STACK_SIZE  6144
 #define CLOCKIN_FLOW_TASK_PRIORITY    5
+#define CLOCKIN_FLOW_CAPTURE_UI_SETTLE_MS       150
+#define CLOCKIN_FLOW_CAPTURE_PROFILE_SETTLE_MS  120
 
 typedef enum
 {
@@ -146,10 +148,12 @@ static void clockin_flow_task(void *arg)
         }
 
         clockin_flow_set_state(CLOCKIN_FLOW_STATE_CAPTURING, NULL);
+        vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_UI_SETTLE_MS));
         ret = camera_capture_apply_upload_profile();
         if (ret == ESP_OK)
         {
-            ret = camera_capture_discard_frames(3, 40);
+            vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_CAPTURE_PROFILE_SETTLE_MS));
+            ret = camera_capture_discard_frames(2, 60);
         }
         if (ret == ESP_OK)
         {
