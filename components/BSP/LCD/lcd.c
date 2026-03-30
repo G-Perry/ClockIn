@@ -1,21 +1,21 @@
-﻿/**
+/**
  ****************************************************************************************************
 * @file        lcd.c
-* @author      姝ｇ偣鍘熷瓙鍥㈤槦(ALIENTEK)
+* @author      正点原子团队(ALIENTEK)
 * @version     V1.0
 * @date        2023-08-26
-* @brief       SPI LCD(MCU灞? 椹卞姩浠ｇ爜
-*              鏀寔椹卞姩IC鍨嬪彿鍖呮嫭:ILI9341绛?
+* @brief       SPI LCD(MCU�? 驱动代码
+*              支持驱动IC型号包括:ILI9341�?
 *
-* @license     Copyright (c) 2020-2032, 骞垮窞甯傛槦缈肩數瀛愮鎶€鏈夐檺鍏徃
+* @license     Copyright (c) 2020-2032, 广州市星翼电子科技有限公司
 ****************************************************************************************************
 * @attention
 *
- * 瀹為獙骞冲彴:姝ｇ偣鍘熷瓙 ESP32-S3 寮€鍙戞澘
-* 鍦ㄧ嚎瑙嗛:www.yuanzige.com
-* 鎶€鏈鍧?www.openedv.com
-* 鍏徃缃戝潃:www.alientek.com
-* 璐拱鍦板潃:openedv.taobao.com
+ * 实验平台:正点原子 ESP32-S3 开发板
+* 在线视频:www.yuanzige.com
+* 技术论�?www.openedv.com
+* 公司网址:www.alientek.com
+* 购买地址:openedv.taobao.com
 *
 ****************************************************************************************************
 */
@@ -26,25 +26,25 @@
 #include "lcdfont.h"
 
 
-#define SPI_LCD_TYPE    1           /* SPI鎺ュ彛灞忓箷绫诲瀷锛?锛?.4瀵窼PILCD  0锛?.3瀵窼PILCD锛?*/  
+#define SPI_LCD_TYPE    1           /* SPI接口屏幕类型�?�?.4寸SPILCD  0�?.3寸SPILCD�?*/  
 
 spi_device_handle_t MY_LCD_Handle;
 uint8_t lcd_buf[LCD_BUF_SIZE];
 lcd_obj_t lcd_self;
 
 
-/* LCD闇€瑕佸垵濮嬪寲涓€缁勫懡浠?鍙傛暟鍊笺€傚畠浠瓨鍌ㄥ湪姝ょ粨鏋勪腑  */
+/* LCD需要初始化一组命�?参数值。它们存储在此结构中  */
 typedef struct
 {
     uint8_t cmd;
     uint8_t data[16];
-    uint8_t databytes; /* 鏁版嵁涓病鏈夋暟鎹紱姣旂壒7锛濊缃悗鐨勫欢杩燂紱0xFF=cmds缁撴潫 */
+    uint8_t databytes; /* 数据中没有数据；比特7＝设置后的延迟；0xFF=cmds结束 */
 } lcd_init_cmd_t;
 
 /**
- * @brief       鍙戦€佸懡浠ゅ埌LCD锛屼娇鐢ㄨ疆璇㈡柟寮忛樆濉炵瓑寰呬紶杈撳畬鎴?鐢变簬鏁版嵁浼犺緭閲忓緢灏戯紝鍥犳鍦ㄨ疆璇㈡柟寮忓鐞嗗彲鎻愰珮閫熷害銆備娇鐢ㄤ腑鏂柟寮忕殑寮€閿€瑕佽秴杩囪疆璇㈡柟寮?
- * @param       cmd 浼犺緭鐨?浣嶅懡浠ゆ暟鎹?
- * @retval      鏃?
+ * @brief       发送命令到LCD，使用轮询方式阻塞等待传输完�?由于数据传输量很少，因此在轮询方式处理可提高速度。使用中断方式的开销要超过轮询方�?
+ * @param       cmd 传输�?位命令数�?
+ * @retval      �?
  */
 void lcd_write_cmd(const uint8_t cmd)
 {
@@ -53,9 +53,9 @@ void lcd_write_cmd(const uint8_t cmd)
 }
 
 /**
- * @brief       鍙戦€佹暟鎹埌LCD锛屼娇鐢ㄨ疆璇㈡柟寮忛樆濉炵瓑寰呬紶杈撳畬鎴?鐢变簬鏁版嵁浼犺緭閲忓緢灏戯紝鍥犳鍦ㄨ疆璇㈡柟寮忓鐞嗗彲鎻愰珮閫熷害銆備娇鐢ㄤ腑鏂柟寮忕殑寮€閿€瑕佽秴杩囪疆璇㈡柟寮?
- * @param       data 浼犺緭鐨?浣嶆暟鎹?
- * @retval      鏃?
+ * @brief       发送数据到LCD，使用轮询方式阻塞等待传输完�?由于数据传输量很少，因此在轮询方式处理可提高速度。使用中断方式的开销要超过轮询方�?
+ * @param       data 传输�?位数�?
+ * @retval      �?
  */
 void lcd_write_data(const uint8_t *data, int len)
 {
@@ -64,9 +64,9 @@ void lcd_write_data(const uint8_t *data, int len)
 }
 
 /**
- * @brief       鍙戦€佹暟鎹埌LCD锛屼娇鐢ㄨ疆璇㈡柟寮忛樆濉炵瓑寰呬紶杈撳畬鎴?鐢变簬鏁版嵁浼犺緭閲忓緢灏戯紝鍥犳鍦ㄨ疆璇㈡柟寮忓鐞嗗彲鎻愰珮閫熷害銆備娇鐢ㄤ腑鏂柟寮忕殑寮€閿€瑕佽秴杩囪疆璇㈡柟寮?
- * @param       data 浼犺緭鐨?6浣嶆暟鎹?
- * @retval      鏃?
+ * @brief       发送数据到LCD，使用轮询方式阻塞等待传输完�?由于数据传输量很少，因此在轮询方式处理可提高速度。使用中断方式的开销要超过轮询方�?
+ * @param       data 传输�?6位数�?
+ * @retval      �?
  */
 void lcd_write_data16(uint16_t data)
 {
@@ -78,12 +78,12 @@ void lcd_write_data16(uint16_t data)
 }
 
 /**
- * @brief       璁剧疆绐楀彛澶у皬
- * @param       xstar锛氬乏涓婅x杞?
- * @param       ystar锛氬乏涓婅y杞?
- * @param       xend锛氬彸涓嬭x杞?
- * @param       yend锛氬彸涓嬭y杞?
- * @retval      鏃?
+ * @brief       设置窗口大小
+ * @param       xstar：左上角x�?
+ * @param       ystar：左上角y�?
+ * @param       xend：右下角x�?
+ * @param       yend：右下角y�?
+ * @retval      �?
  */
 void lcd_set_window(uint16_t xstar, uint16_t ystar,uint16_t xend,uint16_t yend)
 {	
@@ -102,13 +102,13 @@ void lcd_set_window(uint16_t xstar, uint16_t ystar,uint16_t xend,uint16_t yend)
     lcd_write_cmd(lcd_self.setycmd);
     lcd_write_data(databuf,4);
 
-    lcd_write_cmd(lcd_self.wramcmd);    /* 寮€濮嬪啓鍏RAM */
+    lcd_write_cmd(lcd_self.wramcmd);    /* 开始写入GRAM */
 }   
 
 /**
- * @brief       浠ヤ竴绉嶉鑹叉竻绌篖CD灞?
- * @param       color 娓呭睆棰滆壊
- * @retval      鏃?
+ * @brief       以一种颜色清空LCD�?
+ * @param       color 清屏颜色
+ * @retval      �?
  */
 void lcd_clear(uint16_t color)
 {
@@ -133,10 +133,10 @@ void lcd_clear(uint16_t color)
 }
 
 /**
- * @brief       鍦ㄦ寚瀹氬尯鍩熷唴濉厖鍗曚釜棰滆壊
- * @param       (sx,sy),(ex,ey):濉厖鐭╁舰瀵硅鍧愭爣,鍖哄煙澶у皬涓?(ex - sx + 1) * (ey - sy + 1)
- * @param       color:瑕佸～鍏呯殑棰滆壊(32浣嶉鑹?鏂逛究鍏煎LTDC)
- * @retval      鏃?
+ * @brief       在指定区域内填充单个颜色
+ * @param       (sx,sy),(ex,ey):填充矩形对角坐标,区域大小�?(ex - sx + 1) * (ey - sy + 1)
+ * @param       color:要填充的颜色(32位颜�?方便兼容LTDC)
+ * @retval      �?
  */
 void lcd_fill(uint16_t sx, uint16_t sy, uint16_t ex, uint16_t ey, uint16_t color)
 {
@@ -161,10 +161,10 @@ void lcd_fill(uint16_t sx, uint16_t sy, uint16_t ex, uint16_t ey, uint16_t color
 
 
 /**
- * @brief       璁剧疆鍏夋爣鐨勪綅缃?
- * @param       Xpos锛氬乏涓婅x杞?
- * @param       Ypos锛氬乏涓婅y杞?
- * @retval      鏃?
+ * @brief       设置光标的位�?
+ * @param       Xpos：左上角x�?
+ * @param       Ypos：左上角y�?
+ * @retval      �?
  */
 void lcd_set_cursor(uint16_t xpos, uint16_t ypos)
 {
@@ -172,9 +172,9 @@ void lcd_set_cursor(uint16_t xpos, uint16_t ypos)
 } 
 
 /**
- * @brief       璁剧疆LCD鐨勮嚜鍔ㄦ壂鎻忔柟鍚?瀵筊GB灞忔棤鏁?
- * @param       dir:0~7,浠ｈ〃8涓柟鍚?鍏蜂綋瀹氫箟瑙乴cd.h)
- * @retval      鏃?
+ * @brief       设置LCD的自动扫描方�?对RGB屏无�?
+ * @param       dir:0~7,代表8个方�?具体定义见lcd.h)
+ * @retval      �?
  */
 void lcd_scan_dir(uint8_t dir)
 {
@@ -182,49 +182,50 @@ void lcd_scan_dir(uint8_t dir)
     uint8_t dirreg = 0;
     uint16_t temp;
 
-    /* 妯睆鏃讹紝瀵?963涓嶆敼鍙樻壂鎻忔柟鍚? 鍏朵粬IC鏀瑰彉鎵弿鏂瑰悜锛佺珫灞忔椂1963鏀瑰彉鏂瑰悜, 鍏朵粬IC涓嶆敼鍙樻壂鎻忔柟鍚?*/
+    /* 横屏时，使用固定的扫描方向�?
+     * 这里改成 D2U_L2R，将现有横屏画面整体旋转 180 度�? */
     if (lcd_self.dir == 1)
     {
-        dir = 5;
+        dir = D2U_L2R;
     }
 
-    /* 鏍规嵁鎵弿鏂瑰紡 璁剧疆 0X36/0X3600 瀵勫瓨鍣?bit 5,6,7 浣嶇殑鍊?*/
+    /* 根据扫描方式 设置 0X36/0X3600 寄存�?bit 5,6,7 位的�?*/
     switch (dir)
     {
-        case L2R_U2D:                           /* 浠庡乏鍒板彸,浠庝笂鍒颁笅 */
+        case L2R_U2D:                           /* 从左到右,从上到下 */
             regval |= (0 << 7) | (0 << 6) | (0 << 5);
             break;
 
-        case L2R_D2U:                           /* 浠庡乏鍒板彸,浠庝笅鍒颁笂 */
+        case L2R_D2U:                           /* 从左到右,从下到上 */
             regval |= (1 << 7) | (0 << 6) | (0 << 5);
             break;
 
-        case R2L_U2D:                           /* 浠庡彸鍒板乏,浠庝笂鍒颁笅 */
+        case R2L_U2D:                           /* 从右到左,从上到下 */
             regval |= (0 << 7) | (1 << 6) | (0 << 5);
             break;
 
-        case R2L_D2U:                           /* 浠庡彸鍒板乏,浠庝笅鍒颁笂 */
+        case R2L_D2U:                           /* 从右到左,从下到上 */
             regval |= (1 << 7) | (1 << 6) | (0 << 5);
             break;
 
-        case U2D_L2R:                           /* 浠庝笂鍒颁笅,浠庡乏鍒板彸 */
+        case U2D_L2R:                           /* 从上到下,从左到右 */
             regval |= (0 << 7) | (0 << 6) | (1 << 5);
             break;
 
-        case U2D_R2L:                           /* 浠庝笂鍒颁笅,浠庡彸鍒板乏 */
+        case U2D_R2L:                           /* 从上到下,从右到左 */
             regval |= (0 << 7) | (1 << 6) | (1 << 5);
             break;
 
-        case D2U_L2R:                           /* 浠庝笅鍒颁笂,浠庡乏鍒板彸 */
+        case D2U_L2R:                           /* 从下到上,从左到右 */
             regval |= (1 << 7) | (0 << 6) | (1 << 5);
             break;
 
-        case D2U_R2L:                           /* 浠庝笅鍒颁笂,浠庡彸鍒板乏 */
+        case D2U_R2L:                           /* 从下到上,从右到左 */
             regval |= (1 << 7) | (1 << 6) | (1 << 5);
             break;
     }
 
-    dirreg = 0x36;                              /* 瀵圭粷澶ч儴鍒嗛┍鍔↖C, 鐢?X36瀵勫瓨鍣ㄦ帶鍒?*/
+    dirreg = 0x36;                              /* 对绝大部分驱动IC, �?X36寄存器控�?*/
     
     uint8_t date_send[1] = {regval};
     
@@ -233,7 +234,7 @@ void lcd_scan_dir(uint8_t dir)
     
     if (regval & 0x20)
     {
-        if (lcd_self.width < lcd_self.height)   /* 浜ゆ崲X,Y */
+        if (lcd_self.width < lcd_self.height)   /* 交换X,Y */
         {
             temp = lcd_self.width;
             lcd_self.width = lcd_self.height;
@@ -242,7 +243,7 @@ void lcd_scan_dir(uint8_t dir)
     }
     else
     {
-        if (lcd_self.width > lcd_self.height)   /* 浜ゆ崲X,Y */
+        if (lcd_self.width > lcd_self.height)   /* 交换X,Y */
         {
             temp = lcd_self.width;
             lcd_self.width = lcd_self.height;
@@ -254,15 +255,15 @@ void lcd_scan_dir(uint8_t dir)
 }
 
 /**
- * @brief       璁剧疆LCD鏄剧ず鏂瑰悜
- * @param       dir:0,绔栧睆; 1,妯睆
- * @retval      鏃?
+ * @brief       设置LCD显示方向
+ * @param       dir:0,竖屏; 1,横屏
+ * @retval      �?
  */
 void lcd_display_dir(uint8_t dir)
 {
     lcd_self.dir = dir;
     
-    if (lcd_self.dir == 0)                  /* 绔栧睆 */
+    if (lcd_self.dir == 0)                  /* 竖屏 */
     {
         lcd_self.width      = 240;
         lcd_self.height     = 320;
@@ -270,26 +271,26 @@ void lcd_display_dir(uint8_t dir)
         lcd_self.setxcmd    = 0X2A;
         lcd_self.setycmd    = 0X2B;
     }
-    else                                    /* 妯睆 */
+    else                                    /* 横屏 */
     {
-        lcd_self.width      = 320;          /* 榛樿瀹藉害 */
-        lcd_self.height     = 240;          /* 榛樿楂樺害 */
+        lcd_self.width      = 320;          /* 默认宽度 */
+        lcd_self.height     = 240;          /* 默认高度 */
         lcd_self.wramcmd    = 0X2C;
         lcd_self.setxcmd    = 0X2A;
         lcd_self.setycmd    = 0X2B;
     }
 
-    lcd_scan_dir(DFT_SCAN_DIR);             /* 榛樿鎵弿鏂瑰悜 */
+    lcd_scan_dir(DFT_SCAN_DIR);             /* 默认扫描方向 */
 }
 
 /**
- * @brief       纭欢澶嶄綅
- * @param       self_in锛歀CD缁撴瀯浣?
- * @retval      鏃?
+ * @brief       硬件复位
+ * @param       self_in：LCD结构�?
+ * @retval      �?
  */
 void lcd_hard_reset(void)
 {
-    /* 澶嶄綅鏄剧ず灞?*/
+    /* 复位显示�?*/
     LCD_RST(0);
     vTaskDelay(100);
     LCD_RST(1);
@@ -297,12 +298,12 @@ void lcd_hard_reset(void)
 }
 
 /**
- * @brief       缁樼敾涓€涓儚绱犵偣
- * @param       self_in锛歀CD缁撴瀯浣?
- * @param       x锛歺杞村潗鏍?
- * @param       y锛歽杞村潗鏍?
- * @param       color锛氶鑹插€?
- * @retval      鏃?
+ * @brief       绘画一个像素点
+ * @param       self_in：LCD结构�?
+ * @param       x：x轴坐�?
+ * @param       y：y轴坐�?
+ * @param       color：颜色�?
+ * @retval      �?
  */
 void lcd_draw_pixel(uint16_t x, uint16_t y, uint16_t color)
 {
@@ -311,11 +312,11 @@ void lcd_draw_pixel(uint16_t x, uint16_t y, uint16_t color)
 }
 
 /**
- * @brief       鐢荤嚎鍑芥暟(鐩寸嚎銆佹枩绾?
- * @param       x1,y1   璧风偣鍧愭爣
- * @param       x2,y2   缁堢偣鍧愭爣
- * @param       color 濉厖棰滆壊
- * @retval      鏃?
+ * @brief       画线函数(直线、斜�?
+ * @param       x1,y1   起点坐标
+ * @param       x2,y2   终点坐标
+ * @param       color 填充颜色
+ * @retval      �?
  */
 void lcd_draw_line(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t color)
 {
@@ -324,18 +325,18 @@ void lcd_draw_line(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t 
     
     int incx, incy, urow, ucol; 
 
-    delta_x = x2 - x1;                      /* 璁＄畻鍧愭爣澧為噺 */
+    delta_x = x2 - x1;                      /* 计算坐标增量 */
     delta_y = y2 - y1; 
     urow = x1; 
     ucol = y1; 
     
     if (delta_x > 0)
     {
-        incx = 1;                           /* 璁剧疆鍗曟鏂瑰悜 */
+        incx = 1;                           /* 设置单步方向 */
     }
     else if (delta_x == 0)
     {
-        incx = 0;                           /* 鍨傜洿绾?*/
+        incx = 0;                           /* 垂直�?*/
     }
     else
     {
@@ -348,7 +349,7 @@ void lcd_draw_line(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t 
     }
     else if(delta_y == 0)
     {
-        incy = 0;                           /* 姘村钩绾?*/
+        incy = 0;                           /* 水平�?*/
     }
     else
     {
@@ -358,16 +359,16 @@ void lcd_draw_line(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t 
     
     if( delta_x>delta_y)
     {
-        distance = delta_x;                 /* 閫夊彇鍩烘湰澧為噺鍧愭爣杞?*/
+        distance = delta_x;                 /* 选取基本增量坐标�?*/
     }
     else
     {
         distance = delta_y; 
     }
     
-    for (t = 0;t <= distance + 1;t++ )      /* 鐢荤嚎杈撳嚭 */
+    for (t = 0;t <= distance + 1;t++ )      /* 画线输出 */
     {
-        lcd_draw_pixel(urow,ucol,color);    /* 鐢荤偣 */ 
+        lcd_draw_pixel(urow,ucol,color);    /* 画点 */ 
         xerr += delta_x ; 
         yerr += delta_y ; 
         
@@ -386,11 +387,11 @@ void lcd_draw_line(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t 
 }
 
 /**
- * @brief       鐢绘按骞崇嚎
- * @param       x0,y0: 璧风偣鍧愭爣
- * @param       len  : 绾块暱搴?
- * @param       color: 鐭╁舰鐨勯鑹?
- * @retval      鏃?
+ * @brief       画水平线
+ * @param       x0,y0: 起点坐标
+ * @param       len  : 线长�?
+ * @param       color: 矩形的颜�?
+ * @retval      �?
  */
 void lcd_draw_hline(uint16_t x, uint16_t y, uint16_t len, uint16_t color)
 {
@@ -400,11 +401,11 @@ void lcd_draw_hline(uint16_t x, uint16_t y, uint16_t len, uint16_t color)
 }
 
 /**
- * @brief       鐢讳竴涓煩褰?
- * @param       x1,y1   璧风偣鍧愭爣
- * @param       x2,y2   缁堢偣鍧愭爣
- * @param       color 濉厖棰滆壊
- * @retval      鏃?
+ * @brief       画一个矩�?
+ * @param       x1,y1   起点坐标
+ * @param       x2,y2   终点坐标
+ * @param       color 填充颜色
+ * @retval      �?
  */
 void lcd_draw_rectangle(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1,uint16_t color)
 {
@@ -415,11 +416,11 @@ void lcd_draw_rectangle(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1,uint1
 }
 
 /**
- * @brief       鐢讳竴涓渾
- * @param       x0,y0   鍦嗗績鍧愭爣
- * @param       r   鍦嗗崐寰?
- * @param       color 濉厖棰滆壊
- * @retval      鏃?
+ * @brief       画一个圆
+ * @param       x0,y0   圆心坐标
+ * @param       r   圆半�?
+ * @param       color 填充颜色
+ * @retval      �?
  */
 void lcd_draw_circle(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color)
 {
@@ -457,24 +458,24 @@ void lcd_draw_circle(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color)
 }
 
 /**
- * @brief       鍦ㄦ寚瀹氫綅缃樉绀轰竴涓瓧绗?
- * @param       x,y  : 鍧愭爣
- * @param       chr  : 瑕佹樉绀虹殑瀛楃:" "--->"~"
- * @param       size : 瀛椾綋澶у皬 12/16/24/32
- * @param       mode : 鍙犲姞鏂瑰紡(1); 闈炲彔鍔犳柟寮?0);
- * @param       color : 瀛楃鐨勯鑹?
- * @retval      鏃?
+ * @brief       在指定位置显示一个字�?
+ * @param       x,y  : 坐标
+ * @param       chr  : 要显示的字符:" "--->"~"
+ * @param       size : 字体大小 12/16/24/32
+ * @param       mode : 叠加方式(1); 非叠加方�?0);
+ * @param       color : 字符的颜�?
+ * @retval      �?
  */
 void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mode, uint16_t color)
 {
     uint8_t temp = 0,t1 = 0, t = 0;
     uint8_t *pfont = 0;
-    uint8_t csize = 0;                                      /* 寰楀埌瀛椾綋涓€涓瓧绗﹀搴旂偣闃甸泦鎵€鍗犵殑瀛楄妭鏁?*/
+    uint8_t csize = 0;                                      /* 得到字体一个字符对应点阵集所占的字节�?*/
     uint16_t colortemp = 0;
     uint8_t sta = 0;
 
-    csize = (size / 8 + ((size % 8) ? 1 : 0)) * (size / 2); /* 寰楀埌瀛椾綋涓€涓瓧绗﹀搴旂偣闃甸泦鎵€鍗犵殑瀛楄妭鏁?*/
-    chr = chr - ' ';                                        /* 寰楀埌鍋忕Щ鍚庣殑鍊硷紙ASCII瀛楀簱鏄粠绌烘牸寮€濮嬪彇妯★紝鎵€浠?' '灏辨槸瀵瑰簲瀛楃鐨勫瓧搴擄級 */
+    csize = (size / 8 + ((size % 8) ? 1 : 0)) * (size / 2); /* 得到字体一个字符对应点阵集所占的字节�?*/
+    chr = chr - ' ';                                        /* 得到偏移后的值（ASCII字库是从空格开始取模，所�?' '就是对应字符的字库） */
 
     if ((x > (lcd_self.width - size / 2)) || (y > (lcd_self.height - size)))
     {
@@ -486,21 +487,21 @@ void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mo
     switch (size)
     {
         case 12:
-            pfont = (uint8_t *)asc2_1206[chr];              /* 璋冪敤1206瀛椾綋 */
+            pfont = (uint8_t *)asc2_1206[chr];              /* 调用1206字体 */
             sta = 6;
             break;
 
         case 16:
-            pfont = (uint8_t *)asc2_1608[chr];              /* 璋冪敤1608瀛椾綋 */
+            pfont = (uint8_t *)asc2_1608[chr];              /* 调用1608字体 */
             sta = 8;
             break;
 
         case 24:
-            pfont = (uint8_t *)asc2_2412[chr];              /* 璋冪敤2412瀛椾綋 */
+            pfont = (uint8_t *)asc2_2412[chr];              /* 调用2412字体 */
             break;
 
         case 32:
-            pfont = (uint8_t *)asc2_3216[chr];              /* 璋冪敤3216瀛椾綋 */
+            pfont = (uint8_t *)asc2_3216[chr];              /* 调用3216字体 */
             sta = 8;
             break;
 
@@ -514,7 +515,7 @@ void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mo
         
         for (t = 0; t < csize; t++)
         {
-            temp = pfont[t];                                /* 鑾峰彇瀛楃鐨勭偣闃垫暟鎹?*/
+            temp = pfont[t];                                /* 获取字符的点阵数�?*/
 
             for (t1 = 0; t1 < sta; t1++)
             {
@@ -522,7 +523,7 @@ void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mo
                 {
                     colortemp = color;
                 }
-                else if (mode == 0)                     /* 鏃犳晥鐐?涓嶆樉绀?*/
+                else if (mode == 0)                     /* 无效�?不显�?*/
                 {
                     colortemp = 0xFFFF;
                 }
@@ -555,7 +556,7 @@ void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mo
                 {
                     colortemp = color;
                 }
-                else if (mode == 0)                         /* 鏃犳晥鐐?涓嶆樉绀?*/
+                else if (mode == 0)                         /* 无效�?不显�?*/
                 {
                     colortemp = 0xFFFF;
                 }
@@ -568,9 +569,9 @@ void lcd_show_char(uint16_t x, uint16_t y, uint8_t chr, uint8_t size, uint8_t mo
 }
 
 /**
- * @brief       m^n鍑芥暟
- * @param       m,n     杈撳叆鍙傛暟
- * @retval      m^n娆℃柟
+ * @brief       m^n函数
+ * @param       m,n     输入参数
+ * @retval      m^n次方
  */
 uint32_t lcd_pow(uint8_t m, uint8_t n)
 {
@@ -582,79 +583,79 @@ uint32_t lcd_pow(uint8_t m, uint8_t n)
 }
 
 /**
- * @brief       鏄剧ずlen涓暟瀛?
- * @param       x,y : 璧峰鍧愭爣
- * @param       num : 鏁板€?0 ~ 2^32)
- * @param       len : 鏄剧ず鏁板瓧鐨勪綅鏁?
- * @param       size: 閫夋嫨瀛椾綋 12/16/24/32
- * @retval      鏃?
+ * @brief       显示len个数�?
+ * @param       x,y : 起始坐标
+ * @param       num : 数�?0 ~ 2^32)
+ * @param       len : 显示数字的位�?
+ * @param       size: 选择字体 12/16/24/32
+ * @retval      �?
  */
 void lcd_show_num(uint16_t x, uint16_t y, uint32_t num, uint8_t len, uint8_t size, uint16_t color)
 {
     uint8_t t, temp;
     uint8_t enshow = 0;
 
-    for (t = 0; t < len; t++)                                               /* 鎸夋€绘樉绀轰綅鏁板惊鐜?*/
+    for (t = 0; t < len; t++)                                               /* 按总显示位数循�?*/
     {
-        temp = (num / lcd_pow(10, len - t - 1)) % 10;                       /* 鑾峰彇瀵瑰簲浣嶇殑鏁板瓧 */
+        temp = (num / lcd_pow(10, len - t - 1)) % 10;                       /* 获取对应位的数字 */
 
-        if (enshow == 0 && t < (len - 1))                                   /* 娌℃湁浣胯兘鏄剧ず,涓旇繕鏈変綅瑕佹樉绀?*/
+        if (enshow == 0 && t < (len - 1))                                   /* 没有使能显示,且还有位要显�?*/
         {
             if (temp == 0)
             {
-                lcd_show_char(x + (size / 2)*t, y, ' ', size, 0, color);    /* 鏄剧ず绌烘牸,鍗犱綅 */
-                continue;                                                   /* 缁х画涓嬩釜涓€浣?*/
+                lcd_show_char(x + (size / 2)*t, y, ' ', size, 0, color);    /* 显示空格,占位 */
+                continue;                                                   /* 继续下个一�?*/
             }
             else
             {
-                enshow = 1;                                                 /* 浣胯兘鏄剧ず */
+                enshow = 1;                                                 /* 使能显示 */
             }
 
         }
 
-        lcd_show_char(x + (size / 2)*t, y, temp + '0', size, 0, color);     /* 鏄剧ず瀛楃 */
+        lcd_show_char(x + (size / 2)*t, y, temp + '0', size, 0, color);     /* 显示字符 */
     }
 }
 
 /**
- * @brief       鎵╁睍鏄剧ずlen涓暟瀛?楂樹綅鏄?涔熸樉绀?
- * @param       x,y : 璧峰鍧愭爣
- * @param       num : 鏁板€?0 ~ 2^32)
- * @param       len : 鏄剧ず鏁板瓧鐨勪綅鏁?
- * @param       size: 閫夋嫨瀛椾綋 12/16/24/32
- * @param       mode: 鏄剧ず妯″紡
- *              [7]:0,涓嶅～鍏?1,濉厖0.
- *              [6:1]:淇濈暀
- *              [0]:0,闈炲彔鍔犳樉绀?1,鍙犲姞鏄剧ず.
- * @param       color : 鏁板瓧鐨勯鑹?
- * @retval      鏃?
+ * @brief       扩展显示len个数�?高位�?也显�?
+ * @param       x,y : 起始坐标
+ * @param       num : 数�?0 ~ 2^32)
+ * @param       len : 显示数字的位�?
+ * @param       size: 选择字体 12/16/24/32
+ * @param       mode: 显示模式
+ *              [7]:0,不填�?1,填充0.
+ *              [6:1]:保留
+ *              [0]:0,非叠加显�?1,叠加显示.
+ * @param       color : 数字的颜�?
+ * @retval      �?
  */
 void lcd_show_xnum(uint16_t x, uint16_t y, uint32_t num, uint8_t len, uint8_t size, uint8_t mode, uint16_t color)
 {
     uint8_t t, temp;
     uint8_t enshow = 0;
 
-    for (t = 0; t < len; t++)                                                           /* 鎸夋€绘樉绀轰綅鏁板惊鐜?*/
+    for (t = 0; t < len; t++)                                                           /* 按总显示位数循�?*/
     {
-        temp = (num / lcd_pow(10, len - t - 1)) % 10;                                   /* 鑾峰彇瀵瑰簲浣嶇殑鏁板瓧 */
+        temp = (num / lcd_pow(10, len - t - 1)) % 10;                                   /* 获取对应位的数字 */
 
-        if (enshow == 0 && t < (len - 1))                                               /* 娌℃湁浣胯兘鏄剧ず,涓旇繕鏈変綅瑕佹樉绀?*/
+        if (enshow == 0 && t < (len - 1))                                               /* 没有使能显示,且还有位要显�?*/
         {
             if (temp == 0)
             {
-                if (mode & 0X80)                                                        /* 楂樹綅闇€瑕佸～鍏? */
+                if (mode & 0X80)                                                        /* 高位需要填�? */
                 {
-                    lcd_show_char(x + (size / 2)*t, y, '0', size, mode & 0X01, color);  /* 鐢?鍗犱綅 */
+                    lcd_show_char(x + (size / 2)*t, y, '0', size, mode & 0X01, color);  /* �?占位 */
                 }
                 else
                 {
-                    lcd_show_char(x + (size / 2)*t, y, ' ', size, mode & 0X01, color);  /* 鐢ㄧ┖鏍煎崰浣?*/
+                    lcd_show_char(x + (size / 2)*t, y, ' ', size, mode & 0X01, color);  /* 用空格占�?*/
                 }
                 continue;
             }
             else
             {
-                enshow = 1;                                                             /* 浣胯兘鏄剧ず */
+                enshow = 1;                                                             /* 使能显示 */
             }
         }
         lcd_show_char(x + (size / 2)*t, y, temp + '0', size, mode & 0X01, color);
@@ -663,12 +664,12 @@ void lcd_show_xnum(uint16_t x, uint16_t y, uint32_t num, uint8_t len, uint8_t si
 
 
 /**
- * @brief       鏄剧ず瀛楃涓?
- * @param       x,y         : 璧峰鍧愭爣
- * @param       width,height: 鍖哄煙澶у皬
- * @param       size        : 閫夋嫨瀛椾綋 12/16/24/32
- * @param       p           : 瀛楃涓查鍦板潃
- * @retval      鏃?
+ * @brief       显示字符�?
+ * @param       x,y         : 起始坐标
+ * @param       width,height: 区域大小
+ * @param       size        : 选择字体 12/16/24/32
+ * @param       p           : 字符串首地址
+ * @retval      �?
  */
 void lcd_show_string(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint8_t size, char *p, uint16_t color)
 {
@@ -676,7 +677,7 @@ void lcd_show_string(uint16_t x, uint16_t y, uint16_t width, uint16_t height, ui
     width += x;
     height += y;
 
-    while ((*p <= '~') && (*p >= ' '))   /* 鍒ゆ柇鏄笉鏄潪娉曞瓧绗? */
+    while ((*p <= '~') && (*p >= ' '))   /* 判断是不是非法字�? */
     {
         if (x >= width)
         {
@@ -684,7 +685,7 @@ void lcd_show_string(uint16_t x, uint16_t y, uint16_t width, uint16_t height, ui
             y += size;
         }
 
-        if (y >= height)break;  /* 閫€鍑?*/
+        if (y >= height)break;  /* 退�?*/
 
         lcd_show_char(x, y, *p, size, 0, color);
         x += size / 2;
@@ -693,9 +694,9 @@ void lcd_show_string(uint16_t x, uint16_t y, uint16_t width, uint16_t height, ui
 }
 
 /**
- * @brief       鎵撳紑LCD
- * @param       self_in锛歋PI鎺у埗鍧?
- * @retval      mp_const_none锛氬垵濮嬪寲鎴愬姛
+ * @brief       打开LCD
+ * @param       self_in：SPI控制�?
+ * @retval      mp_const_none：初始化成功
  */
 void lcd_on(void)
 {
@@ -704,9 +705,9 @@ void lcd_on(void)
 }
 
 /**
- * @brief       鍏抽棴LCD
- * @param       self_in锛歋PI鎺у埗鍧?
- * @retval      mp_const_none锛氬垵濮嬪寲鎴愬姛
+ * @brief       关闭LCD
+ * @param       self_in：SPI控制�?
+ * @retval      mp_const_none：初始化成功
  */
 void lcd_off(void)
 {
@@ -715,9 +716,9 @@ void lcd_off(void)
 }
 
 /**
- * @brief       LCD鍒濆鍖?
- * @param       鏃?
- * @retval      鏃?
+ * @brief       LCD初始�?
+ * @param       �?
+ * @retval      �?
  */
 void lcd_init(void)
 {
@@ -725,34 +726,34 @@ void lcd_init(void)
     esp_err_t ret = 0;
     
     lcd_self.dir = 0;
-    lcd_self.wr = LCD_NUM_WR;                                       /* 閰嶇疆WR寮曡剼 */
-    lcd_self.cs = LCD_NUM_CS;                                       /* 閰嶇疆CS寮曡剼 */
+    lcd_self.wr = LCD_NUM_WR;                                       /* 配置WR引脚 */
+    lcd_self.cs = LCD_NUM_CS;                                       /* 配置CS引脚 */
     
     gpio_config_t gpio_init_struct;
 
-    /* SPI椹卞姩鎺ュ彛閰嶇疆 */
+    /* SPI驱动接口配置 */
     spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = 60 * 1000 * 1000,                         /* SPI鏃堕挓 */
-        .mode = 0,                                                  /* SPI妯″紡0 */
-        .spics_io_num = lcd_self.cs,                                /* SPI璁惧寮曡剼 */
-        .queue_size = 7,                                            /* 浜嬪姟闃熷垪灏哄 7涓?*/
+        .clock_speed_hz = 60 * 1000 * 1000,                         /* SPI时钟 */
+        .mode = 0,                                                  /* SPI模式0 */
+        .spics_io_num = lcd_self.cs,                                /* SPI设备引脚 */
+        .queue_size = 7,                                            /* 事务队列尺寸 7�?*/
     };
     
-    /* 娣诲姞SPI鎬荤嚎璁惧 */
-    ret = spi_bus_add_device(SPI2_HOST, &devcfg, &MY_LCD_Handle);   /* 閰嶇疆SPI鎬荤嚎璁惧 */
+    /* 添加SPI总线设备 */
+    ret = spi_bus_add_device(SPI2_HOST, &devcfg, &MY_LCD_Handle);   /* 配置SPI总线设备 */
     ESP_ERROR_CHECK(ret);
 
-    gpio_init_struct.intr_type = GPIO_INTR_DISABLE;                 /* 澶辫兘寮曡剼涓柇 */
-    gpio_init_struct.mode = GPIO_MODE_OUTPUT;                       /* 閰嶇疆杈撳嚭妯″紡 */
-    gpio_init_struct.pin_bit_mask = 1ull << lcd_self.wr;            /* 閰嶇疆寮曡剼浣嶆帺鐮?*/
-    gpio_init_struct.pull_down_en = GPIO_PULLDOWN_DISABLE;          /* 澶辫兘涓嬫媺 */
-    gpio_init_struct.pull_up_en = GPIO_PULLUP_ENABLE;               /* 浣胯兘涓嬫媺 */
-    gpio_config(&gpio_init_struct);                                 /* 寮曡剼閰嶇疆 */
+    gpio_init_struct.intr_type = GPIO_INTR_DISABLE;                 /* 失能引脚中断 */
+    gpio_init_struct.mode = GPIO_MODE_OUTPUT;                       /* 配置输出模式 */
+    gpio_init_struct.pin_bit_mask = 1ull << lcd_self.wr;            /* 配置引脚位掩�?*/
+    gpio_init_struct.pull_down_en = GPIO_PULLDOWN_DISABLE;          /* 失能下拉 */
+    gpio_init_struct.pull_up_en = GPIO_PULLUP_ENABLE;               /* 使能下拉 */
+    gpio_config(&gpio_init_struct);                                 /* 引脚配置 */
 
-    lcd_hard_reset();                                               /* LCD纭欢澶嶄綅 */
+    lcd_hard_reset();                                               /* LCD硬件复位 */
 
-    /* 鍒濆鍖栦唬鐮?*/
-#if SPI_LCD_TYPE                                                    /* 瀵?.4瀵窵CD瀵勫瓨鍣ㄨ繘琛岃缃?*/
+    /* 初始化代�?*/
+#if SPI_LCD_TYPE                                                    /* �?.4寸LCD寄存器进行设�?*/
     lcd_init_cmd_t ili_init_cmds[] =
     {
         {0x11, {0}, 0x80},
@@ -763,7 +764,7 @@ void lcd_init(void)
         {0, {0}, 0xff},
     };
 
-#else                                                               /* 涓嶄负0鍒欒涓轰娇鐢?.3瀵窼PILCD灞忥紝閭ｄ箞灞忓箷灏嗕笉浼氬弽鏄?*/
+#else                                                               /* 不为0则视为使�?.3寸SPILCD屏，那么屏幕将不会反�?*/
     lcd_init_cmd_t ili_init_cmds[] =
     {
         {0x11, {0}, 0x80},
@@ -786,7 +787,7 @@ void lcd_init(void)
     };
 #endif
 
-    /* 寰幆鍙戦€佽缃墍鏈夊瘎瀛樺櫒 */
+    /* 循环发送设置所有寄存器 */
     while (ili_init_cmds[cmd].databytes != 0xff)
     {
         lcd_write_cmd(ili_init_cmds[cmd].cmd);
@@ -800,8 +801,9 @@ void lcd_init(void)
         cmd++;
     }
 
-    lcd_display_dir(1);                                             /* 璁剧疆灞忓箷鏂瑰悜 */
+    lcd_display_dir(1);                                             /* 设置屏幕方向 */
     LCD_PWR(1);
-    lcd_clear(WHITE);                                               /* 娓呭睆 */
+    lcd_clear(WHITE);                                               /* 清屏 */
 }
+
 
