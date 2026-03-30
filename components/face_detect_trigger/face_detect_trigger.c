@@ -30,6 +30,13 @@ extern "C" {
 #define FACE_DETECT_RGB_BUFFER_PREALLOC      (320U * 240U * 3U)
 #define FACE_DETECT_MISS_TOLERANCE           1
 #define FACE_DETECT_SCREEN_IDLE_OFF_MS       10000
+#define FACE_DETECT_MOTION_SAMPLE_COLS       16
+#define FACE_DETECT_MOTION_SAMPLE_ROWS       12
+#define FACE_DETECT_MOTION_SAMPLE_COUNT      (FACE_DETECT_MOTION_SAMPLE_COLS * FACE_DETECT_MOTION_SAMPLE_ROWS)
+#define FACE_DETECT_MOTION_PIXEL_THRESHOLD   20
+#define FACE_DETECT_MOTION_DIFF_THRESHOLD    12
+#define FACE_DETECT_MOTION_CHANGED_THRESHOLD 12
+#define FACE_DETECT_MOTION_TRIGGER_FRAMES    2
 
 typedef enum {
     FACE_DETECT_BANNER_NONE = 0,
@@ -59,6 +66,9 @@ typedef struct {
     uint32_t last_frame_sequence;
     TickType_t no_face_tick;
     bool screen_sleeping;
+    bool motion_reference_valid;
+    uint8_t motion_consecutive_hits;
+    uint8_t motion_reference[FACE_DETECT_MOTION_SAMPLE_COUNT];
     face_detect_banner_t pending_banner;
     char pending_detail[64];
 } face_detect_context_t;
@@ -81,6 +91,9 @@ static face_detect_context_t s_face_detect = {
     .last_frame_sequence = 0,
     .no_face_tick = 0,
     .screen_sleeping = false,
+    .motion_reference_valid = false,
+    .motion_consecutive_hits = 0,
+    .motion_reference = {0},
     .pending_banner = FACE_DETECT_BANNER_NONE,
     .pending_detail = "",
 };
@@ -230,6 +243,90 @@ static esp_err_t face_detect_trigger_ensure_rgb_buffer(size_t required_size)
 }
 
 
+static uint8_t face_detect_trigger_rgb_to_luma(const uint8_t *pixel)
+{
+    return (uint8_t)(((uint16_t)pixel[0] + ((uint16_t)pixel[1] << 1) + (uint16_t)pixel[2]) >> 2);
+}
+
+static void face_detect_trigger_sample_motion_frame(const uint8_t *rgb,
+                                                    uint16_t width,
+                                                    uint16_t height,
+                                                    uint8_t *samples)
+{
+    for (uint32_t row = 0; row < FACE_DETECT_MOTION_SAMPLE_ROWS; ++row) {
+        uint32_t src_y = ((row * 2U + 1U) * height) / (FACE_DETECT_MOTION_SAMPLE_ROWS * 2U);
+        if (src_y >= height) {
+            src_y = height - 1U;
+        }
+
+        for (uint32_t col = 0; col < FACE_DETECT_MOTION_SAMPLE_COLS; ++col) {
+            uint32_t src_x = ((col * 2U + 1U) * width) / (FACE_DETECT_MOTION_SAMPLE_COLS * 2U);
+            if (src_x >= width) {
+                src_x = width - 1U;
+            }
+
+            const uint8_t *pixel = rgb + (((src_y * width) + src_x) * 3U);
+            samples[row * FACE_DETECT_MOTION_SAMPLE_COLS + col] = face_detect_trigger_rgb_to_luma(pixel);
+        }
+    }
+}
+
+static bool face_detect_trigger_detect_motion(const uint8_t *rgb,
+                                              uint16_t width,
+                                              uint16_t height,
+                                              uint16_t *avg_diff,
+                                              uint16_t *changed_count)
+{
+    uint8_t current_samples[FACE_DETECT_MOTION_SAMPLE_COUNT];
+    uint32_t diff_sum = 0;
+    uint16_t changed = 0;
+
+    face_detect_trigger_sample_motion_frame(rgb, width, height, current_samples);
+
+    if (!s_face_detect.motion_reference_valid) {
+        memcpy(s_face_detect.motion_reference, current_samples, sizeof(current_samples));
+        s_face_detect.motion_reference_valid = true;
+        s_face_detect.motion_consecutive_hits = 0;
+        if (avg_diff != NULL) {
+            *avg_diff = 0;
+        }
+        if (changed_count != NULL) {
+            *changed_count = 0;
+        }
+        return false;
+    }
+
+    for (uint32_t i = 0; i < FACE_DETECT_MOTION_SAMPLE_COUNT; ++i) {
+        uint8_t current = current_samples[i];
+        uint8_t previous = s_face_detect.motion_reference[i];
+        uint8_t diff = (uint8_t)(current > previous ? (current - previous) : (previous - current));
+        diff_sum += diff;
+        if (diff >= FACE_DETECT_MOTION_PIXEL_THRESHOLD) {
+            changed++;
+        }
+    }
+
+    memcpy(s_face_detect.motion_reference, current_samples, sizeof(current_samples));
+
+    uint16_t average = (uint16_t)(diff_sum / FACE_DETECT_MOTION_SAMPLE_COUNT);
+    if (avg_diff != NULL) {
+        *avg_diff = average;
+    }
+    if (changed_count != NULL) {
+        *changed_count = changed;
+    }
+
+    if (average >= FACE_DETECT_MOTION_DIFF_THRESHOLD || changed >= FACE_DETECT_MOTION_CHANGED_THRESHOLD) {
+        if (s_face_detect.motion_consecutive_hits < UINT8_MAX) {
+            s_face_detect.motion_consecutive_hits++;
+        }
+    } else {
+        s_face_detect.motion_consecutive_hits = 0;
+    }
+
+    return s_face_detect.motion_consecutive_hits >= FACE_DETECT_MOTION_TRIGGER_FRAMES;
+}
+
 static face_detect_state_t face_detect_trigger_get_state_locked(void)
 {
     return s_face_detect.state;
@@ -251,6 +348,8 @@ static esp_err_t face_detect_trigger_pause_locked(const char *detail, TickType_t
     s_face_detect.last_frame_sequence = 0;
     s_face_detect.no_face_tick = 0;
     s_face_detect.screen_sleeping = false;
+    s_face_detect.motion_reference_valid = false;
+    s_face_detect.motion_consecutive_hits = 0;
     face_detect_trigger_set_banner_locked(FACE_DETECT_BANNER_PAUSED, detail);
     ESP_LOGI(TAG,
              "detect paused: %s, auto_resume_ms=%u",
@@ -282,6 +381,8 @@ static esp_err_t face_detect_trigger_resume_locked(const char *detail)
     s_face_detect.last_frame_sequence = 0;
     s_face_detect.no_face_tick = 0;
     s_face_detect.screen_sleeping = false;
+    s_face_detect.motion_reference_valid = false;
+    s_face_detect.motion_consecutive_hits = 0;
     face_detect_trigger_set_banner_locked(FACE_DETECT_BANNER_RESUME, detail);
     ESP_LOGI(TAG, "detect resumed: %s", detail != NULL ? detail : "");
     return ESP_OK;
@@ -332,6 +433,8 @@ static void face_detect_trigger_task(void *arg)
                 wake_screen = s_face_detect.screen_sleeping;
                 s_face_detect.screen_sleeping = false;
                 s_face_detect.no_face_tick = 0;
+                s_face_detect.motion_reference_valid = false;
+                s_face_detect.motion_consecutive_hits = 0;
                 xSemaphoreGive(s_face_detect.mutex);
             }
             if (wake_screen) {
@@ -357,6 +460,8 @@ static void face_detect_trigger_task(void *arg)
                 wake_screen = s_face_detect.screen_sleeping;
                 s_face_detect.screen_sleeping = false;
                 s_face_detect.no_face_tick = 0;
+                s_face_detect.motion_reference_valid = false;
+                s_face_detect.motion_consecutive_hits = 0;
                 xSemaphoreGive(s_face_detect.mutex);
             }
             if (wake_screen) {
@@ -432,6 +537,44 @@ static void face_detect_trigger_task(void *arg)
             }
             s_face_detect.last_frame_sequence = frame_info.sequence;
             xSemaphoreGive(s_face_detect.mutex);
+        }
+        if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
+            bool screen_sleeping = s_face_detect.screen_sleeping;
+            xSemaphoreGive(s_face_detect.mutex);
+
+            if (screen_sleeping) {
+                bool wake_screen = false;
+                uint16_t avg_diff = 0;
+                uint16_t changed_count = 0;
+
+                if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
+                    wake_screen = face_detect_trigger_detect_motion(s_face_detect.rgb_buffer,
+                                                                    frame_info.width,
+                                                                    frame_info.height,
+                                                                    &avg_diff,
+                                                                    &changed_count);
+                    if (wake_screen) {
+                        s_face_detect.screen_sleeping = false;
+                        s_face_detect.no_face_tick = 0;
+                        s_face_detect.motion_reference_valid = false;
+                        s_face_detect.motion_consecutive_hits = 0;
+                    }
+                    xSemaphoreGive(s_face_detect.mutex);
+                }
+
+                if (wake_screen) {
+                    ESP_LOGI(TAG,
+                             "motion wake detected: avg_diff=%u changed=%u frame=%ux%u",
+                             (unsigned int)avg_diff,
+                             (unsigned int)changed_count,
+                             frame_info.width,
+                             frame_info.height);
+                    display_status_set_screen_enabled(true);
+                }
+
+                vTaskDelay(pdMS_TO_TICKS(FACE_DETECT_LOOP_INTERVAL_MS));
+                continue;
+            }
         }
 
         dl::image::img_t img = {
@@ -606,6 +749,8 @@ extern "C" esp_err_t face_detect_trigger_start(void)
         s_face_detect.last_frame_sequence = 0;
         s_face_detect.no_face_tick = 0;
         s_face_detect.screen_sleeping = false;
+        s_face_detect.motion_reference_valid = false;
+        s_face_detect.motion_consecutive_hits = 0;
         xSemaphoreGive(s_face_detect.mutex);
     }
 
@@ -632,6 +777,8 @@ extern "C" esp_err_t face_detect_trigger_stop(void)
         s_face_detect.last_frame_sequence = 0;
         s_face_detect.no_face_tick = 0;
         s_face_detect.screen_sleeping = false;
+        s_face_detect.motion_reference_valid = false;
+        s_face_detect.motion_consecutive_hits = 0;
         s_face_detect.pending_banner = FACE_DETECT_BANNER_NONE;
         s_face_detect.pending_detail[0] = '\0';
         xSemaphoreGive(s_face_detect.mutex);
