@@ -1,16 +1,20 @@
-﻿set(src_dirs
+set(src_dirs
             BOARD
             IIC
             SPI
             XL9555
-            LCD)
+            LCD
+            ES8388
+            I2S)
 
 set(include_dirs
             BOARD
             IIC
             SPI
             XL9555
-            LCD)
+            LCD
+            ES8388
+            I2S)
 
 set(requires
             driver

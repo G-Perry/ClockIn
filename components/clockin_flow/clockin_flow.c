@@ -7,6 +7,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "attendance_image_client.h"
+#include "audio_prompt.h"
 #include "camera_capture.h"
 #include "esp_log.h"
 #include "startup_status.h"
@@ -219,6 +220,7 @@ static void clockin_flow_task(void *arg)
         }
 
         clockin_flow_set_state(result_state, &info);
+        audio_prompt_play_result(info.result == ATTENDANCE_IMAGE_RESULT_SUCCESS);
         vTaskDelay(pdMS_TO_TICKS(CLOCKIN_FLOW_RESULT_HOLD_MS));
 
         clockin_flow_set_state(CLOCKIN_FLOW_STATE_COOLDOWN, NULL);
@@ -271,6 +273,7 @@ esp_err_t clockin_flow_init(void)
         startup_status_set_line(STARTUP_STATUS_ITEM_FLOW, "Flow: Upload Err");
         return ret;
     }
+
 
     s_clockin_flow.state = CLOCKIN_FLOW_STATE_IDLE;
     s_clockin_flow.initialized = true;
@@ -335,5 +338,9 @@ bool clockin_flow_is_busy(void)
 
     return busy;
 }
+
+
+
+
 
 
