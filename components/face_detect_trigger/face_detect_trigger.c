@@ -1,4 +1,4 @@
-﻿#include "face_detect_trigger.h"
+#include "face_detect_trigger.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +29,7 @@ extern "C" {
 #define FACE_DETECT_CONSECUTIVE_THRESHOLD    APP_CONFIG_FACE_DETECT_CONSECUTIVE_FRAMES
 #define FACE_DETECT_RGB_BUFFER_PREALLOC      (320U * 240U * 3U)
 #define FACE_DETECT_MISS_TOLERANCE           1
+#define FACE_DETECT_SCREEN_IDLE_OFF_MS       10000
 
 typedef enum {
     FACE_DETECT_BANNER_NONE = 0,
@@ -56,6 +57,8 @@ typedef struct {
     TickType_t detect_ready_tick;
     uint32_t loop_counter;
     uint32_t last_frame_sequence;
+    TickType_t no_face_tick;
+    bool screen_sleeping;
     face_detect_banner_t pending_banner;
     char pending_detail[64];
 } face_detect_context_t;
@@ -76,6 +79,8 @@ static face_detect_context_t s_face_detect = {
     .detect_ready_tick = 0,
     .loop_counter = 0,
     .last_frame_sequence = 0,
+    .no_face_tick = 0,
+    .screen_sleeping = false,
     .pending_banner = FACE_DETECT_BANNER_NONE,
     .pending_detail = "",
 };
@@ -244,6 +249,8 @@ static esp_err_t face_detect_trigger_pause_locked(const char *detail, TickType_t
     s_face_detect.detect_ready_tick = 0;
     s_face_detect.loop_counter = 0;
     s_face_detect.last_frame_sequence = 0;
+    s_face_detect.no_face_tick = 0;
+    s_face_detect.screen_sleeping = false;
     face_detect_trigger_set_banner_locked(FACE_DETECT_BANNER_PAUSED, detail);
     ESP_LOGI(TAG,
              "detect paused: %s, auto_resume_ms=%u",
@@ -273,6 +280,8 @@ static esp_err_t face_detect_trigger_resume_locked(const char *detail)
     s_face_detect.detect_ready_tick = xTaskGetTickCount() + pdMS_TO_TICKS(80);
     s_face_detect.loop_counter = 0;
     s_face_detect.last_frame_sequence = 0;
+    s_face_detect.no_face_tick = 0;
+    s_face_detect.screen_sleeping = false;
     face_detect_trigger_set_banner_locked(FACE_DETECT_BANNER_RESUME, detail);
     ESP_LOGI(TAG, "detect resumed: %s", detail != NULL ? detail : "");
     return ESP_OK;
@@ -318,6 +327,16 @@ static void face_detect_trigger_task(void *arg)
         xSemaphoreGive(s_face_detect.mutex);
 
         if (startup_status_is_active() || !ui_menu_is_standby_active()) {
+            bool wake_screen = false;
+            if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
+                wake_screen = s_face_detect.screen_sleeping;
+                s_face_detect.screen_sleeping = false;
+                s_face_detect.no_face_tick = 0;
+                xSemaphoreGive(s_face_detect.mutex);
+            }
+            if (wake_screen) {
+                display_status_set_screen_enabled(true);
+            }
             display_status_set_text_updates_suspended(false);
             vTaskDelay(pdMS_TO_TICKS(FACE_DETECT_LOOP_INTERVAL_MS));
             continue;
@@ -333,6 +352,16 @@ static void face_detect_trigger_task(void *arg)
         }
 
         if (clockin_flow_is_busy()) {
+            bool wake_screen = false;
+            if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
+                wake_screen = s_face_detect.screen_sleeping;
+                s_face_detect.screen_sleeping = false;
+                s_face_detect.no_face_tick = 0;
+                xSemaphoreGive(s_face_detect.mutex);
+            }
+            if (wake_screen) {
+                display_status_set_screen_enabled(true);
+            }
             display_status_set_text_updates_suspended(false);
             ESP_LOGI(TAG, "busy, face detect skipped");
             vTaskDelay(pdMS_TO_TICKS(FACE_DETECT_LOOP_INTERVAL_MS));
@@ -414,6 +443,7 @@ static void face_detect_trigger_task(void *arg)
 
         auto &results = s_face_detect.detector->run(img);
         if (!results.empty()) {
+            bool wake_screen = false;
             const auto &first_result = results.front();
             if (first_result.box.size() >= 4U) {
                 camera_preview_set_face_box(first_result.box[0],
@@ -424,6 +454,9 @@ static void face_detect_trigger_task(void *arg)
             if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
                 s_face_detect.loop_counter = 0;
                 s_face_detect.consecutive_misses = 0;
+                s_face_detect.no_face_tick = 0;
+                wake_screen = s_face_detect.screen_sleeping;
+                s_face_detect.screen_sleeping = false;
                 s_face_detect.consecutive_hits++;
                 ESP_LOGI(TAG,
                          "face detected, consecutive=%u size=%ux%u count=%u",
@@ -437,6 +470,10 @@ static void face_detect_trigger_task(void *arg)
                     s_face_detect.consecutive_misses = 0;
                     s_face_detect.detecting_banner_shown = false;
                     xSemaphoreGive(s_face_detect.mutex);
+
+                    if (wake_screen) {
+                        display_status_set_screen_enabled(true);
+                    }
 
                     ESP_LOGI(TAG, "face detect confirmed");
                     face_detect_trigger_post_banner(FACE_DETECT_BANNER_FOUND, "Local detect");
@@ -461,9 +498,14 @@ static void face_detect_trigger_task(void *arg)
 #endif
                 } else {
                     xSemaphoreGive(s_face_detect.mutex);
+                    if (wake_screen) {
+                        display_status_set_screen_enabled(true);
+                    }
                 }
             }
         } else {
+            bool sleep_screen = false;
+            TickType_t now = xTaskGetTickCount();
             if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
                 s_face_detect.loop_counter++;
                 if (s_face_detect.consecutive_hits != 0) {
@@ -474,10 +516,20 @@ static void face_detect_trigger_task(void *arg)
                         s_face_detect.consecutive_misses = 0;
                     }
                 }
+                if (s_face_detect.no_face_tick == 0) {
+                    s_face_detect.no_face_tick = now;
+                } else if (!s_face_detect.screen_sleeping &&
+                           (now - s_face_detect.no_face_tick) >= pdMS_TO_TICKS(FACE_DETECT_SCREEN_IDLE_OFF_MS)) {
+                    s_face_detect.screen_sleeping = true;
+                    sleep_screen = true;
+                }
                 if ((s_face_detect.loop_counter % 10U) == 0U) {
                     ESP_LOGI(TAG, "detect loop alive, no face, frame=%ux%u", frame_info.width, frame_info.height);
                 }
                 xSemaphoreGive(s_face_detect.mutex);
+            }
+            if (sleep_screen) {
+                display_status_set_screen_enabled(false);
             }
         }
 
@@ -545,22 +597,24 @@ extern "C" esp_err_t face_detect_trigger_start(void)
 
     if (xSemaphoreTake(s_face_detect.mutex, portMAX_DELAY) == pdTRUE) {
         s_face_detect.state = FACE_DETECT_RUNNING;
-    s_face_detect.consecutive_hits = 0;
-    s_face_detect.consecutive_misses = 0;
-    s_face_detect.detecting_banner_shown = false;
+        s_face_detect.consecutive_hits = 0;
+        s_face_detect.consecutive_misses = 0;
+        s_face_detect.detecting_banner_shown = false;
         s_face_detect.auto_resume_tick = 0;
         s_face_detect.detect_ready_tick = xTaskGetTickCount() + pdMS_TO_TICKS(APP_CONFIG_FACE_DETECT_START_DELAY_MS);
         s_face_detect.loop_counter = 0;
         s_face_detect.last_frame_sequence = 0;
+        s_face_detect.no_face_tick = 0;
+        s_face_detect.screen_sleeping = false;
         xSemaphoreGive(s_face_detect.mutex);
     }
 
+    display_status_set_screen_enabled(true);
     display_status_set_text_updates_suspended(true);
     face_detect_trigger_post_banner(FACE_DETECT_BANNER_READY, "Face detect mode");
     ESP_LOGI(TAG, "face detect task started");
     return ESP_OK;
 }
-
 extern "C" esp_err_t face_detect_trigger_stop(void)
 {
     if (!s_face_detect.initialized || s_face_detect.mutex == NULL) {
@@ -576,17 +630,19 @@ extern "C" esp_err_t face_detect_trigger_stop(void)
         s_face_detect.detect_ready_tick = 0;
         s_face_detect.loop_counter = 0;
         s_face_detect.last_frame_sequence = 0;
+        s_face_detect.no_face_tick = 0;
+        s_face_detect.screen_sleeping = false;
         s_face_detect.pending_banner = FACE_DETECT_BANNER_NONE;
         s_face_detect.pending_detail[0] = '\0';
         xSemaphoreGive(s_face_detect.mutex);
     }
 
+    display_status_set_screen_enabled(true);
     display_status_set_text_updates_suspended(false);
     face_detect_trigger_restore_standby_page();
     ESP_LOGI(TAG, "face detect task stopped");
     return ESP_OK;
 }
-
 extern "C" esp_err_t face_detect_trigger_pause(void)
 {
     if (!s_face_detect.initialized || s_face_detect.mutex == NULL) {

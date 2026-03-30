@@ -1,4 +1,4 @@
-﻿#include "display_status.h"
+#include "display_status.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -100,6 +100,7 @@ static display_status_state_t s_drawn_state = {0};
 static bool s_raw_frame_active = false;
 static bool s_text_updates_suspended = false;
 static bool s_force_direct_render = false;
+static bool s_screen_enabled = true;
 
 extern const unsigned char asc2_1206[95][12];
 extern const unsigned char asc2_1608[95][16];
@@ -1049,6 +1050,10 @@ esp_err_t display_status_init(void)
         spi2_init();
         xl9555_init(s_i2c_master);
         lcd_init();
+        lcd_on();
+        xl9555_pin_write(LCD_BL_IO, 1);
+        s_screen_enabled = true;
+
         s_lcd_ready = true;
         ESP_LOGI(TAG, "LCD display init complete");
     }
@@ -1321,5 +1326,49 @@ void display_status_set_force_direct_render(bool enabled)
 
 
 
+
+
+
+bool display_status_is_screen_enabled(void)
+{
+    return s_screen_enabled;
+}
+
+void display_status_set_screen_enabled(bool enabled)
+{
+    if (s_display_mutex == NULL && display_status_init() != ESP_OK)
+    {
+        return;
+    }
+
+    if (xSemaphoreTake(s_display_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        return;
+    }
+
+    if (s_screen_enabled != enabled)
+    {
+        if (enabled)
+        {
+            lcd_on();
+            xl9555_pin_write(LCD_BL_IO, 1);
+            s_screen_enabled = true;
+            display_status_invalidate_drawn_locked();
+            if (!s_raw_frame_active && !s_text_updates_suspended)
+            {
+                display_status_render_locked();
+            }
+        }
+        else
+        {
+            xl9555_pin_write(LCD_BL_IO, 0);
+            lcd_off();
+            s_screen_enabled = false;
+        }
+        ESP_LOGI(TAG, "screen %s", enabled ? "on" : "off");
+    }
+
+    xSemaphoreGive(s_display_mutex);
+}
 
 

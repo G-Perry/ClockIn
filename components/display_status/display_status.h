@@ -21,5 +21,8 @@ void display_status_show_rgb565_frame(const uint8_t *frame, size_t len);
 void display_status_show_overlay(const char *title, const char *detail, uint16_t accent_color);
 void display_status_set_text_updates_suspended(bool suspended);
 void display_status_set_force_direct_render(bool enabled);
+void display_status_set_screen_enabled(bool enabled);
+bool display_status_is_screen_enabled(void);
 
 #endif /* DISPLAY_STATUS_H */
+
