@@ -30,9 +30,15 @@
 
 #define CAMERA_CAPTURE_XCLK_HZ                  20000000
 #define CAMERA_CAPTURE_PREVIEW_FRAMESIZE        FRAMESIZE_QVGA
-#define CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY     15
+#define CAMERA_CAPTURE_PREVIEW_JPEG_QUALITY     12
 #define CAMERA_CAPTURE_UPLOAD_FRAMESIZE         FRAMESIZE_VGA
 #define CAMERA_CAPTURE_UPLOAD_JPEG_QUALITY      15
+#define CAMERA_CAPTURE_PREVIEW_CONTRAST         1
+#define CAMERA_CAPTURE_UPLOAD_CONTRAST          0
+#define CAMERA_CAPTURE_PREVIEW_BRIGHTNESS       1
+#define CAMERA_CAPTURE_PREVIEW_AE_LEVEL         1
+#define CAMERA_CAPTURE_UPLOAD_BRIGHTNESS        0
+#define CAMERA_CAPTURE_UPLOAD_AE_LEVEL          0
 #define CAMERA_CAPTURE_FB_COUNT_PSRAM           1
 #define CAMERA_CAPTURE_FB_COUNT_DRAM            1
 
@@ -51,20 +57,24 @@ static camera_capture_mode_t s_camera_mode = CAMERA_CAPTURE_MODE_NONE;
 
 static int camera_capture_get_brightness(bool upload_profile)
 {
-    (void)upload_profile;
-    return 0;
+    return upload_profile ? CAMERA_CAPTURE_UPLOAD_BRIGHTNESS : CAMERA_CAPTURE_PREVIEW_BRIGHTNESS;
 }
 
 static int camera_capture_get_ae_level(bool upload_profile)
 {
-    (void)upload_profile;
-    return 0;
+    return upload_profile ? CAMERA_CAPTURE_UPLOAD_AE_LEVEL : CAMERA_CAPTURE_PREVIEW_AE_LEVEL;
+}
+
+static int camera_capture_get_contrast(bool upload_profile)
+{
+    return upload_profile ? CAMERA_CAPTURE_UPLOAD_CONTRAST : CAMERA_CAPTURE_PREVIEW_CONTRAST;
 }
 
 static void camera_capture_apply_sensor_tuning_locked(sensor_t *sensor, bool upload_profile)
 {
     int brightness = camera_capture_get_brightness(upload_profile);
     int ae_level = camera_capture_get_ae_level(upload_profile);
+    int contrast = camera_capture_get_contrast(upload_profile);
 
     if (sensor == NULL)
     {
@@ -93,6 +103,10 @@ static void camera_capture_apply_sensor_tuning_locked(sensor_t *sensor, bool upl
     if (sensor->set_brightness != NULL)
     {
         sensor->set_brightness(sensor, brightness);
+    }
+    if (sensor->set_contrast != NULL)
+    {
+        sensor->set_contrast(sensor, contrast);
     }
     if (sensor->set_ae_level != NULL)
     {
@@ -455,3 +469,5 @@ void camera_capture_release(camera_frame_t *frame)
         memset(frame, 0, sizeof(*frame));
     }
 }
+
+
