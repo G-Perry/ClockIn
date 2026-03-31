@@ -16,11 +16,16 @@
 #define DEVICE_SYNC_TASK_STACK_SIZE     6144
 #define DEVICE_SYNC_TASK_PRIORITY       4
 #define DEVICE_SYNC_RESPONSE_BUF_SIZE   256
+#define DEVICE_SYNC_PUBLIC_IP_URL       "http://4.ipw.cn/"
+#define DEVICE_SYNC_PUBLIC_IP_BUF_SIZE  32
+#define DEVICE_SYNC_PUBLIC_IP_RETRY_COUNT 5
+#define DEVICE_SYNC_PUBLIC_IP_RETRY_DELAY_MS 5000
 
 typedef struct
 {
     bool initialized;
     QueueHandle_t queue;
+    char public_ip[DEVICE_SYNC_PUBLIC_IP_BUF_SIZE];
 } device_sync_context_t;
 
 typedef struct
@@ -86,6 +91,92 @@ static esp_err_t device_sync_parse_response(const char *response_json)
     ESP_LOGI(TAG, "device report business code: %d msg=%s", code, msg);
     ret = (code == 200) ? ESP_OK : ESP_FAIL;
     cJSON_Delete(root);
+    return ret;
+}
+
+static void device_sync_cache_public_ip(const char *public_ip)
+{
+    if (public_ip == NULL || public_ip[0] == '\0')
+    {
+        s_device_sync.public_ip[0] = '\0';
+        return;
+    }
+
+    snprintf(s_device_sync.public_ip, sizeof(s_device_sync.public_ip), "%s", public_ip);
+}
+
+static esp_err_t device_sync_fetch_public_ip(void)
+{
+    esp_http_client_config_t config = {0};
+    esp_http_client_handle_t client = NULL;
+    char response[DEVICE_SYNC_PUBLIC_IP_BUF_SIZE] = {0};
+    const char *public_ip = response;
+    esp_err_t ret;
+    int status_code;
+    int read_len;
+
+    config.url = DEVICE_SYNC_PUBLIC_IP_URL;
+    config.method = HTTP_METHOD_GET;
+    config.timeout_ms = APP_CONFIG_ATTENDANCE_HTTP_TIMEOUT_MS;
+    config.keep_alive_enable = false;
+
+    client = esp_http_client_init(&config);
+    if (client == NULL)
+    {
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "request public ip: %s", DEVICE_SYNC_PUBLIC_IP_URL);
+    ret = esp_http_client_open(client, 0);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGW(TAG, "open public ip request failed: %s", esp_err_to_name(ret));
+        esp_http_client_cleanup(client);
+        return ret;
+    }
+
+    if (esp_http_client_fetch_headers(client) < 0)
+    {
+        ESP_LOGW(TAG, "fetch public ip headers failed, continue reading body");
+    }
+
+    status_code = esp_http_client_get_status_code(client);
+    read_len = esp_http_client_read_response(client, response, sizeof(response) - 1);
+    if (read_len < 0)
+    {
+        read_len = 0;
+    }
+    response[read_len] = '\0';
+
+    while (*public_ip == ' ' || *public_ip == '\r' || *public_ip == '\n' || *public_ip == '\t')
+    {
+        ++public_ip;
+    }
+
+    while (read_len > 0 &&
+           (response[read_len - 1] == ' ' ||
+            response[read_len - 1] == '\r' ||
+            response[read_len - 1] == '\n' ||
+            response[read_len - 1] == '\t'))
+    {
+        response[--read_len] = '\0';
+    }
+
+    ESP_LOGI(TAG, "public ip http status: %d", status_code);
+    if (status_code >= 200 && status_code < 300 && public_ip[0] != '\0')
+    {
+        device_sync_cache_public_ip(public_ip);
+        ESP_LOGI(TAG, "cached public ip: %s", s_device_sync.public_ip);
+        ret = ESP_OK;
+    }
+    else
+    {
+        ESP_LOGW(TAG, "public ip response invalid: %s", response[0] != '\0' ? response : "<empty>");
+        ret = ESP_FAIL;
+    }
+
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
     return ret;
 }
 
@@ -235,6 +326,8 @@ static void device_sync_task(void *arg)
         }
 
         (void)device_sync_post_request(&request);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        (void)device_sync_fetch_public_ip();
     }
 }
 
@@ -289,4 +382,9 @@ esp_err_t device_sync_notify_network_ready(const char *ip)
     }
 
     return ESP_OK;
+}
+
+const char *device_sync_get_public_ip(void)
+{
+    return s_device_sync.public_ip;
 }

@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "cJSON.h"
 #include "app_config.h"
+#include "device_sync.h"
 #include "camera_capture.h"
 #include "display_status.h"
 #include "esp_http_client.h"
@@ -536,10 +537,13 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     char boundary[ATTENDANCE_IMAGE_CLIENT_BOUNDARY_LEN] = {0};
     char content_type[96] = {0};
     char device_code[ATTENDANCE_IMAGE_CLIENT_DEVICE_CODE_LEN + 1] = {0};
+    char outbound_ip[32] = {0};
     char part_device_code[224] = {0};
+    char part_outbound_ip[160] = {0};
     char part_file_header[256] = {0};
     char part_end[64] = {0};
     int prefix_len_1;
+    int prefix_len_ip;
     int prefix_len_2;
     int suffix_len;
     int total_len;
@@ -583,6 +587,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     }
 
     snprintf(boundary, sizeof(boundary), "----ClockInBoundary%lld", esp_timer_get_time());
+    snprintf(outbound_ip, sizeof(outbound_ip), "%s", device_sync_get_public_ip() != NULL ? device_sync_get_public_ip() : "");
     snprintf(content_type, sizeof(content_type), "multipart/form-data; boundary=%s", boundary);
 
     prefix_len_1 = snprintf(part_device_code,
@@ -592,6 +597,13 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
                             "%s\r\n",
                             boundary,
                             device_code);
+    prefix_len_ip = snprintf(part_outbound_ip,
+                             sizeof(part_outbound_ip),
+                             "--%s\r\n"
+                             "Content-Disposition: form-data; name=\"outboundIP\"\r\n\r\n"
+                             "%s\r\n",
+                             boundary,
+                             outbound_ip);
     prefix_len_2 = snprintf(part_file_header,
                             sizeof(part_file_header),
                             "--%s\r\n"
@@ -600,7 +612,7 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
                             boundary);
     suffix_len = snprintf(part_end, sizeof(part_end), "\r\n--%s--\r\n", boundary);
 
-    if (prefix_len_1 <= 0 || prefix_len_2 <= 0 || suffix_len <= 0)
+    if (prefix_len_1 <= 0 || prefix_len_ip <= 0 || prefix_len_2 <= 0 || suffix_len <= 0)
     {
         attendance_image_client_set_error(&info, ATTENDANCE_IMAGE_RESULT_UPLOAD_FAIL, "Boundary build fail");
         attendance_image_client_store_last_info(&info);
@@ -608,13 +620,14 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
         return ESP_FAIL;
     }
 
-    total_len = prefix_len_1 + prefix_len_2 + (int)frame->len + suffix_len;
+    total_len = prefix_len_1 + prefix_len_ip + prefix_len_2 + (int)frame->len + suffix_len;
 
     ESP_LOGI(TAG, "image frame: %ux%u len=%u bytes",
              frame->width,
              frame->height,
              (unsigned int)frame->len);
     ESP_LOGI(TAG, "deviceCode len: %u", (unsigned int)strlen(device_code));
+    ESP_LOGI(TAG, "outboundIP: %s", outbound_ip[0] != '\0' ? outbound_ip : "<empty>");
     ESP_LOGI(TAG, "upload url: %s", APP_CONFIG_ATTENDANCE_IMAGE_URL);
 
     config.url = APP_CONFIG_ATTENDANCE_IMAGE_URL;
@@ -647,6 +660,10 @@ esp_err_t attendance_image_client_submit_frame(const camera_frame_t *frame, atte
     }
 
     ret = attendance_image_client_write_all(client, part_device_code, prefix_len_1);
+    if (ret == ESP_OK)
+    {
+        ret = attendance_image_client_write_all(client, part_outbound_ip, prefix_len_ip);
+    }
     if (ret == ESP_OK)
     {
         ret = attendance_image_client_write_all(client, part_file_header, prefix_len_2);
