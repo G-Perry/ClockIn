@@ -438,6 +438,41 @@ static void display_status_buffer_draw_hline(uint8_t *buffer, uint16_t width, ui
     }
 }
 
+static void display_status_buffer_flip_rect_horizontal(uint8_t *buffer,
+                                                       uint16_t width,
+                                                       uint16_t x0,
+                                                       uint16_t y0,
+                                                       uint16_t x1,
+                                                       uint16_t y1)
+{
+    uint16_t y;
+
+    if (buffer == NULL || x0 >= x1)
+    {
+        return;
+    }
+
+    for (y = y0; y <= y1; y++)
+    {
+        uint16_t left = x0;
+        uint16_t right = x1;
+
+        while (left < right)
+        {
+            size_t left_index = ((size_t)y * width + left) * 2U;
+            size_t right_index = ((size_t)y * width + right) * 2U;
+            uint8_t left_hi = buffer[left_index];
+            uint8_t left_lo = buffer[left_index + 1U];
+
+            buffer[left_index] = buffer[right_index];
+            buffer[left_index + 1U] = buffer[right_index + 1U];
+            buffer[right_index] = left_hi;
+            buffer[right_index + 1U] = left_lo;
+            left++;
+            right--;
+        }
+    }
+}
 static void display_status_buffer_draw_char(uint8_t *buffer,
                                             uint16_t width,
                                             uint16_t height,
@@ -598,6 +633,58 @@ static void display_status_flush_screen_buffer_locked(void)
     size_t offset = 0;
 
     lcd_set_window(0, 0, lcd_self.width - 1, lcd_self.height - 1);
+
+    if (!s_raw_frame_active)
+    {
+        size_t row_bytes = (size_t)lcd_self.width * 2U;
+        size_t rows_remaining = (size_t)lcd_self.height;
+        size_t max_rows_per_chunk = LCD_BUF_SIZE / row_bytes;
+
+        if (row_bytes == 0U)
+        {
+            return;
+        }
+        if (max_rows_per_chunk == 0U)
+        {
+            max_rows_per_chunk = 1U;
+        }
+
+        offset = 0;
+        while (rows_remaining > 0U)
+        {
+            size_t rows_this_chunk = rows_remaining;
+            size_t row_index = 0;
+            size_t chunk_size;
+
+            if (rows_this_chunk > max_rows_per_chunk)
+            {
+                rows_this_chunk = max_rows_per_chunk;
+            }
+
+            chunk_size = rows_this_chunk * row_bytes;
+            while (row_index < rows_this_chunk)
+            {
+                size_t src_row_offset = offset + (row_index * row_bytes);
+                size_t pixel_index = 0;
+
+                while (pixel_index < (size_t)lcd_self.width)
+                {
+                    size_t dst_index = (row_index * row_bytes) + (pixel_index * 2U);
+                    size_t src_index = src_row_offset + ((size_t)lcd_self.width - pixel_index - 1U) * 2U;
+                    lcd_buf[dst_index] = s_screen_buffer[src_index];
+                    lcd_buf[dst_index + 1U] = s_screen_buffer[src_index + 1U];
+                    pixel_index++;
+                }
+                row_index++;
+            }
+
+            lcd_write_data(lcd_buf, (int)chunk_size);
+            offset += chunk_size;
+            rows_remaining -= rows_this_chunk;
+        }
+        return;
+    }
+
     while (offset < s_screen_buffer_size)
     {
         size_t chunk = s_screen_buffer_size - offset;
@@ -610,7 +697,6 @@ static void display_status_flush_screen_buffer_locked(void)
         offset += chunk;
     }
 }
-
 static void display_status_pad_ascii(const char *src, char *dst, size_t dst_len)
 {
     size_t copy_len;
@@ -861,6 +947,12 @@ void display_status_show_overlay(const char *title, const char *detail, uint16_t
                                           ascii_detail,
                                           BLUE,
                                           WHITE);
+        display_status_buffer_flip_rect_horizontal(s_screen_buffer,
+                                                   lcd_self.width,
+                                                   overlay_x,
+                                                   overlay_y,
+                                                   (uint16_t)(overlay_x + DISPLAY_STATUS_OVERLAY_W - 1),
+                                                   (uint16_t)(overlay_y + DISPLAY_STATUS_OVERLAY_H - 1));
         s_raw_frame_active = true;
         display_status_flush_screen_buffer_locked();
         display_status_invalidate_drawn_locked();
