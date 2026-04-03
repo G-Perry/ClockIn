@@ -6,6 +6,7 @@
 #include <string.h>
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "es8388.h"
@@ -171,9 +172,22 @@ static esp_err_t audio_prompt_parse_wav(const uint8_t *wav,
 
 static esp_err_t audio_prompt_write_pcm(const audio_prompt_wav_info_t *info)
 {
-    uint8_t stereo_buffer[AUDIO_PROMPT_PCM_CHUNK_BYTES * 2];
+    uint8_t *stereo_buffer = NULL;
+    size_t stereo_buffer_size = AUDIO_PROMPT_PCM_CHUNK_BYTES * 2U;
     size_t offset = 0;
     size_t total_written = 0;
+
+    if (info == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    stereo_buffer = (uint8_t *)heap_caps_malloc(stereo_buffer_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (stereo_buffer == NULL)
+    {
+        ESP_LOGW(TAG, "alloc stereo buffer failed");
+        return ESP_ERR_NO_MEM;
+    }
 
     es8388_sai_cfg(0, 3);
     i2s_set_samplerate_bits_sample((int)info->sample_rate, I2S_BITS_PER_SAMPLE_16BIT);
@@ -209,9 +223,9 @@ static esp_err_t audio_prompt_write_pcm(const audio_prompt_wav_info_t *info)
         }
         else
         {
-            if (bytes_to_write > sizeof(stereo_buffer))
+            if (bytes_to_write > stereo_buffer_size)
             {
-                bytes_to_write = sizeof(stereo_buffer);
+                bytes_to_write = stereo_buffer_size;
             }
 
             total_written += i2s_tx_write((uint8_t *)(info->data + offset), (uint32_t)bytes_to_write);
@@ -220,6 +234,8 @@ static esp_err_t audio_prompt_write_pcm(const audio_prompt_wav_info_t *info)
 
         vTaskDelay(1);
     }
+
+    heap_caps_free(stereo_buffer);
 
     ESP_LOGI(TAG, "audio pcm written: src=%uHz %uch %ubit data=%u bytes tx=%u bytes",
              (unsigned int)info->sample_rate,

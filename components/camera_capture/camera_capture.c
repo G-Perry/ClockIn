@@ -1,4 +1,4 @@
-﻿#include "camera_capture.h"
+#include "camera_capture.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -160,6 +160,14 @@ static const char *camera_capture_mode_name(camera_capture_mode_t mode)
     }
 }
 
+static bool camera_capture_has_psram(void)
+{
+#if CONFIG_SPIRAM
+    return true;
+#else
+    return false;
+#endif
+}
 static void camera_capture_prepare_power(void)
 {
     xl9555_pin_write(OV_PWDN_IO, 0);
@@ -253,8 +261,8 @@ static esp_err_t camera_capture_init_mode_locked(camera_capture_mode_t mode,
     config.pixel_format = PIXFORMAT_JPEG;
     config.frame_size = frame_size;
     config.jpeg_quality = jpeg_quality;
-    config.fb_location = esp_psram_is_initialized() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
-    config.fb_count = esp_psram_is_initialized() ? CAMERA_CAPTURE_FB_COUNT_PSRAM : CAMERA_CAPTURE_FB_COUNT_DRAM;
+    config.fb_location = camera_capture_has_psram() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+    config.fb_count = camera_capture_has_psram() ? CAMERA_CAPTURE_FB_COUNT_PSRAM : CAMERA_CAPTURE_FB_COUNT_DRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
 
     ret = esp_camera_init(&config);
