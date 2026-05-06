@@ -159,6 +159,11 @@ static esp_err_t http_server_provision_root_get_handler(httpd_req_t *req)
     return http_server_provision_send_root_page(req);
 }
 
+static esp_err_t http_server_provision_fallback_get_handler(httpd_req_t *req)
+{
+    return http_server_provision_send_root_page(req);
+}
+
 static esp_err_t http_server_provision_configure_post_handler(httpd_req_t *req)
 {
     char body[PROVISION_BODY_MAX_LEN + 1] = {0};
@@ -230,6 +235,12 @@ esp_err_t http_server_provision_start(const http_server_provision_config_t *conf
         .handler = http_server_provision_configure_post_handler,
         .user_ctx = NULL,
     };
+    httpd_uri_t fallback_uri = {
+        .uri = "/*",
+        .method = HTTP_GET,
+        .handler = http_server_provision_fallback_get_handler,
+        .user_ctx = NULL,
+    };
     esp_err_t ret;
 
     if (config == NULL || config->ap_ssid == NULL || config->ap_password == NULL)
@@ -263,6 +274,10 @@ esp_err_t http_server_provision_start(const http_server_provision_config_t *conf
     if (ret == ESP_OK)
     {
         ret = httpd_register_uri_handler(s_server, &configure_uri);
+    }
+    if (ret == ESP_OK)
+    {
+        ret = httpd_register_uri_handler(s_server, &fallback_uri);
     }
     if (ret != ESP_OK)
     {

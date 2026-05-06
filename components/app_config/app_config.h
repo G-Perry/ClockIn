@@ -20,15 +20,15 @@
 
 #define APP_CONFIG_ENV_DEVELOPMENT                     0
 #define APP_CONFIG_ENV_PRODUCTION                      1
-#define APP_CONFIG_ENV                                 APP_CONFIG_ENV_DEVELOPMENT
+#define APP_CONFIG_ENV                                 APP_CONFIG_ENV_PRODUCTION
 
 #define APP_CONFIG_DEVICE_SAVE_URL_DEV                 "http://10.16.109.167:8080/device/save"
-#define APP_CONFIG_DEVICE_SAVE_URL_PROD                ""
+#define APP_CONFIG_DEVICE_SAVE_URL_PROD                "http://10.17.1.14:8080/device/save"
 /*
 #define APP_CONFIG_CLOCKIN_URL_DEV                     "http://10.16.109.174:8080/api/attendance/image"
 */
 #define APP_CONFIG_CLOCKIN_URL_DEV                     "http://10.16.109.167:8080/clockIn/clockIn"
-#define APP_CONFIG_CLOCKIN_URL_PROD                    ""
+#define APP_CONFIG_CLOCKIN_URL_PROD                    "http://10.17.1.14:8080/clockIn/clockIn"
 
 #if APP_CONFIG_ENV == APP_CONFIG_ENV_PRODUCTION
 #define APP_CONFIG_DEVICE_SAVE_URL                     APP_CONFIG_DEVICE_SAVE_URL_PROD

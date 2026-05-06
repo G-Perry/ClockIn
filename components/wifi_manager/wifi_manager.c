@@ -27,6 +27,7 @@
 #define WIFI_MANAGER_AP_PASSWORD           "12345678"
 #define WIFI_MANAGER_RESET_GPIO            GPIO_NUM_0
 #define WIFI_MANAGER_RESET_HOLD_MS         5000
+#define WIFI_MANAGER_PROVISION_RESTART_MS  1500
 
 typedef enum
 {
@@ -42,6 +43,7 @@ typedef enum
     WIFI_MANAGER_CMD_START_STA,
     WIFI_MANAGER_CMD_START_AP,
     WIFI_MANAGER_CMD_APPLY_NEW_CONFIG,
+    WIFI_MANAGER_CMD_RESTART_AFTER_PROVISION,
 } wifi_manager_command_type_t;
 
 typedef struct
@@ -560,13 +562,15 @@ static void wifi_manager_command_task(void *arg)
                 break;
 
             case WIFI_MANAGER_CMD_APPLY_NEW_CONFIG:
-                wifi_manager_startup_statusf("WiFi: Join %s", command.ssid);
-                vTaskDelay(pdMS_TO_TICKS(300));
-                ret = wifi_manager_start_sta_internal(command.ssid, command.password);
-                if (ret != ESP_OK)
-                {
-                    wifi_manager_startup_status("WiFi: Start Conn Err");
-                }
+                wifi_manager_startup_status("WiFi: Saved, rebooting");
+                wifi_manager_post_command(WIFI_MANAGER_CMD_RESTART_AFTER_PROVISION, NULL, NULL);
+                break;
+
+            case WIFI_MANAGER_CMD_RESTART_AFTER_PROVISION:
+                wifi_manager_shutdown_active_mode();
+                wifi_manager_startup_status("WiFi: Rebooting");
+                vTaskDelay(pdMS_TO_TICKS(WIFI_MANAGER_PROVISION_RESTART_MS));
+                esp_restart();
                 break;
 
             default:

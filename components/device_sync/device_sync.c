@@ -16,7 +16,7 @@
 #define DEVICE_SYNC_TASK_STACK_SIZE     6144
 #define DEVICE_SYNC_TASK_PRIORITY       4
 #define DEVICE_SYNC_RESPONSE_BUF_SIZE   256
-#define DEVICE_SYNC_PUBLIC_IP_URL       "http://4.ipw.cn/"
+#define DEVICE_SYNC_PUBLIC_IP_URL       "http://checkip.amazonaws.com/"
 #define DEVICE_SYNC_PUBLIC_IP_BUF_SIZE  32
 #define DEVICE_SYNC_PUBLIC_IP_RETRY_COUNT 5
 #define DEVICE_SYNC_PUBLIC_IP_RETRY_DELAY_MS 5000
@@ -119,7 +119,6 @@ static esp_err_t device_sync_fetch_public_ip(void)
     config.method = HTTP_METHOD_GET;
     config.timeout_ms = APP_CONFIG_ATTENDANCE_HTTP_TIMEOUT_MS;
     config.keep_alive_enable = false;
-
     client = esp_http_client_init(&config);
     if (client == NULL)
     {
@@ -315,6 +314,7 @@ static esp_err_t device_sync_post_request(const device_sync_request_t *request)
 static void device_sync_task(void *arg)
 {
     device_sync_request_t request;
+    int attempt;
 
     (void)arg;
 
@@ -326,8 +326,27 @@ static void device_sync_task(void *arg)
         }
 
         (void)device_sync_post_request(&request);
-        vTaskDelay(pdMS_TO_TICKS(1500));
-        (void)device_sync_fetch_public_ip();
+        vTaskDelay(pdMS_TO_TICKS(5000));
+
+        for (attempt = 0; attempt <= DEVICE_SYNC_PUBLIC_IP_RETRY_COUNT; ++attempt)
+        {
+            if (device_sync_fetch_public_ip() == ESP_OK)
+            {
+                break;
+            }
+
+            if (attempt >= DEVICE_SYNC_PUBLIC_IP_RETRY_COUNT)
+            {
+                break;
+            }
+
+            ESP_LOGW(TAG,
+                     "public ip retry %d/%d after %d ms",
+                     attempt + 1,
+                     DEVICE_SYNC_PUBLIC_IP_RETRY_COUNT,
+                     DEVICE_SYNC_PUBLIC_IP_RETRY_DELAY_MS);
+            vTaskDelay(pdMS_TO_TICKS(DEVICE_SYNC_PUBLIC_IP_RETRY_DELAY_MS));
+        }
     }
 }
 
